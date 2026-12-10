@@ -130,7 +130,8 @@ def _send_via_user_oauth(
                 files={"image": (chart_file.name, fh, "image/png")},
                 timeout=60.0,
             )
-        up.raise_for_status()
+        if up.status_code >= 400:
+            raise RuntimeError(f"Feishu image upload HTTP {up.status_code}: {up.text[:500]}")
         body = up.json()
         if body.get("code", 0) != 0:
             raise RuntimeError(f"Feishu image upload API error: {body}")
@@ -152,7 +153,8 @@ def _send_via_user_oauth(
         },
         timeout=30.0,
     )
-    msg.raise_for_status()
+    if msg.status_code >= 400:
+        raise RuntimeError(f"Feishu message send HTTP {msg.status_code}: {msg.text[:800]}")
     mbody = msg.json()
     if mbody.get("code", 0) != 0:
         raise RuntimeError(f"Feishu message send API error: {mbody}")
