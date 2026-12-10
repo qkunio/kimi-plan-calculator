@@ -1,0 +1,127 @@
+name: Daily Kimi Plan Measure & Feishu Push
+
+on:
+  schedule:
+    # 每天北京时间 19:00 (UTC 11:00)
+    - cron: "0 11 * * *"
+  workflow_dispatch:
+    inputs:
+      skip_feishu:
+        description: "跳过飞书群推送（仅测算并存仓库）"
+        type: boolean
+        default: false
+      dry_run_feishu:
+        description: "飞书仅执行 --dry-run 预演，不实际发群消息"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: kimi-plan-daily-measure
+  cancel-in-progress: false
+
+jobs:
+  measure-and-notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up Node.js 22 (for lark-cli)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install CJK font for Chinese trend chart
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-noto-cjk
+
+      - name: Install Python package
+        run: pip install --no-cache-dir -e .
+
+      - name: Run daily Kimi Code unit-price measurement
+        env:
+          KIMI_REFRESH_TOKEN: ${{ secrets.KIMI_REFRESH_TOKEN }}
+          KIMI_DEVICE_ID: ${{ secrets.KIMI_DEVICE_ID }}
+          KIMI_ACCESS_TOKEN: ${{ secrets.KIMI_ACCESS_TOKEN }}
+          KIMI_MODEL: ${{ vars.KIMI_MODEL || 'k3.1-pro' }}
+          KIMI_PLAN_LABEL: ${{ vars.KIMI_PLAN_LABEL || 'Pro199新套餐' }}
+          REPO_URL: https://github.com/${{ github.repository }}
+        run: |
+          mkdir -p out
+          kimi-plan-calculator measure \
+            --data-dir data \
+            --chart-out charts/latest_7d.png \
+            --report-out out/report.md \
+            --meta-out out/meta.json \
+            --rotated-token-out out/rotated_refresh_token.txt
+
+      - name: Persist rotated KIMI_REFRESH_TOKEN to GitHub Secrets
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GH_SECRETS_TOKEN }}
+        run: |
+          if [ -s out/rotated_refresh_token.txt ]; then
+            if [ -n "$GH_TOKEN" ]; then
+              gh secret set KIMI_REFRESH_TOKEN --repo "${{ github.repository }}" < out/rotated_refresh_token.txt
+              echo "Updated KIMI_REFRESH_TOKEN secret after OAuth rotation."
+            else
+              echo "::warning::Kimi rotated refresh_token, but GH_SECRETS_TOKEN is not configured. Future runs may fail once the old refresh token is invalidated."
+            fi
+          fi
+          rm -f out/rotated_refresh_token.txt
+
+      - name: Commit & push daily measurement data and chart
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/
+          if [ -f charts/latest_7d.png ]; then
+            git add charts/latest_7d.png
+          fi
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            TODAY_CST=$(TZ=Asia/Shanghai date +%Y-%m-%d)
+            git commit -m "data: record Kimi Code unit prices for ${TODAY_CST}"
+            git pull --rebase origin main || true
+            git push origin HEAD:main
+          fi
+
+      - name: Install official Feishu CLI (@larksuite/cli)
+        if: ${{ inputs.skip_feishu != true }}
+        run: npm install -g @larksuite/cli
+
+      - name: Initialize lark-cli bot identity & push to Feishu group
+        if: ${{ inputs.skip_feishu != true }}
+        env:
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_CHAT_ID: ${{ secrets.FEISHU_CHAT_ID }}
+          REPO_URL: https://github.com/${{ github.repository }}
+        run: |
+          printf '%s' "$FEISHU_APP_SECRET" | lark-cli config init \
+            --app-id "$FEISHU_APP_ID" \
+            --app-secret-stdin \
+            --brand feishu
+          DRY_FLAG=""
+          if [ "${{ inputs.dry_run_feishu }}" = "true" ]; then
+            DRY_FLAG="--dry-run"
+          fi
+          python scripts/send_feishu.py \
+            --data-dir data \
+            --chart-path charts/latest_7d.png \
+            --report-out out/report_feishu.md \
+            $DRY_FLAG

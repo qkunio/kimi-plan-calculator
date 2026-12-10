@@ -1,0 +1,185 @@
+"""Unit tests for solver accuracy, LP bounds, contamination detection, report formatting, and charting."""
+
+from __future__ import annotations
+
+import tempfile
+from datetime import datetime, timezone, timedelta
+from pathlib import Path
+
+from kimi_plan_calculator.chart import render_7d_trend_chart
+from kimi_plan_calculator.client import QuotaSnapshot, TokenUsage
+from kimi_plan_calculator.probe import MeasurementRun
+from kimi_plan_calculator.report import compare_entries, render_report, should_show_chart
+from kimi_plan_calculator.solver import ProbeBlock, solve_unit_prices
+from kimi_plan_calculator.storage import HistoryEntry, load_history, save_measurement
+
+CST = timezone(timedelta(hours=8))
+
+
+def _real_2026_12_10_run() -> MeasurementRun:
+    """Replay the real verified 2026-12-10 direct API measurement."""
+    s0 = QuotaSnapshot("start", "2026-12-10T02:47:30Z", 0.0337, 0.4001, 0.1548, None, "2026-12-10T03:40:59Z", "2026-12-18T05:40:59Z")
+    s1 = QuotaSnapshot("after_input", "2026-12-10T02:47:42Z", 0.0451, 0.4010, 0.1557, None, "2026-12-10T03:40:58Z", "2026-12-18T05:40:59Z")
+    s2 = QuotaSnapshot("after_cache_12x", "2026-12-10T02:48:20Z", 0.0461, 0.4011, 0.1558, None, "2026-12-10T03:40:58Z", "2026-12-18T05:40:59Z")
+    s3 = QuotaSnapshot("after_output", "2026-12-10T02:49:10Z", 0.0531, 0.4016, 0.1564, None, "2026-12-10T03:40:58Z", "2026-12-18T05:40:59Z")
+    s4 = QuotaSnapshot("after_mixed_check", "2026-12-10T02:49:38Z", 0.0610, 0.4023, 0.1570, None, "2026-12-10T03:40:58Z", "2026-12-18T05:40:59Z")
+
+    blocks = [
+        ProbeBlock("input_block", TokenUsage(42325, 0, 5, reasoning_tokens=2), 1, s0, s1),
+        ProbeBlock("cache_block_12x", TokenUsage(1068, 506880, 36), 12, s1, s2),
+        ProbeBlock("output_block", TokenUsage(107, 0, 3000, reasoning_tokens=199), 1, s2, s3),
+        ProbeBlock("mixed_check", TokenUsage(20766, 0, 1000, reasoning_tokens=200), 1, s3, s4),
+    ]
+    snaps = [s0, s1, s2, s3, s4]
+    res = solve_unit_prices(snaps, blocks)
+    return MeasurementRun(model="k3.1-pro", snapshots=snaps, blocks=blocks, result=res, attempt=1)
+
+
+def test_real_data_cumulative_ols_and_lp_bounds() -> None:
+    run = _real_2026_12_10_run()
+    res = run.result
+    assert res.is_clean is True
+    assert res.lp_feasible is True
+    assert res.max_abs_residual_bp < 0.1
+    assert 26.5 < res.input_5h_pct < 27.3
+    assert 0.10 < res.cache_5h_pct < 0.16
+    assert 228.0 < res.output_5h_pct < 236.0
+    assert res.input_month_pct is not None and 2.0 < res.input_month_pct < 2.4
+    assert res.lp_bounds_5h is not None
+    assert res.lp_bounds_5h["input"].low_pct <= res.input_5h_pct <= res.lp_bounds_5h["input"].high_pct
+
+
+def test_detects_concurrent_usage_contamination() -> None:
+    run = _real_2026_12_10_run()
+    snaps = list(run.snapshots)
+    # Inject an unexpected +50 bp jump from concurrent user traffic during mixed_check
+    bad_s4 = QuotaSnapshot(
+        snaps[4].label, snaps[4].timestamp_utc, snaps[4].limit_5h + 0.0050,
+        snaps[4].limit_month_total, snaps[4].limit_month_code, None,
+        snaps[4].reset_5h, snaps[4].reset_month_total,
+    )
+    snaps[4] = bad_s4
+    blocks = list(run.blocks)
+    blocks[3] = ProbeBlock(blocks[3].name, blocks[3].usage, blocks[3].request_count, snaps[3], bad_s4)
+    res = solve_unit_prices(snaps, blocks)
+    assert res.is_clean is False
+    assert res.lp_feasible is False
+    assert res.max_abs_residual_bp > 1.0
+
+
+def test_detects_window_reset_rollover() -> None:
+    run = _real_2026_12_10_run()
+    snaps = list(run.snapshots)
+    # 5h window rolled over by 5 hours
+    rolled = QuotaSnapshot(
+        snaps[2].label, snaps[2].timestamp_utc, 0.0010,
+        snaps[2].limit_month_total, snaps[2].limit_month_code, None,
+        "2026-12-10T08:40:58Z", snaps[2].reset_month_total,
+    )
+    snaps[2] = rolled
+    res = solve_unit_prices(snaps, run.blocks)
+    assert res.is_clean is False
+    assert any("reset_time rolled over" in n or "decreased" in n for n in res.quality_notes)
+
+
+def _entry(date: str, in_5h: float, cache_5h: float, out_5h: float, ratio: float = 0.0806) -> HistoryEntry:
+    return HistoryEntry(
+        date=date,
+        measured_at_cst=f"{date}T19:00:00+08:00",
+        plan_label="Pro199新套餐",
+        model="k3.1-pro",
+        input_5h_pct=in_5h,
+        cache_5h_pct=cache_5h,
+        output_5h_pct=out_5h,
+        input_month_pct=in_5h * ratio,
+        cache_month_pct=cache_5h * ratio,
+        output_month_pct=out_5h * ratio,
+        input_month_code_pct=in_5h * ratio,
+        cache_month_code_pct=cache_5h * ratio,
+        output_month_code_pct=out_5h * ratio,
+        month_to_5h_ratio=ratio,
+        cache_to_input_ratio=cache_5h / in_5h,
+        output_to_input_ratio=out_5h / in_5h,
+        max_abs_residual_bp=0.05,
+        lp_feasible=True,
+        is_clean=True,
+    )
+
+
+def test_report_day1_hides_conclusion_and_chart() -> None:
+    hist = [_entry("2026-12-10", 26.90, 0.125, 232.19)]
+    assert should_show_chart(hist) is False
+    text = render_report(hist, image_key="img_ignored_on_day1")
+    assert "【今天KimiCode订阅缩水了吗】" in text
+    assert "测量（Pro199新套餐" in text
+    assert "结论：" not in text
+    assert "img_ignored_on_day1" not in text
+    assert "https://github.com/qkunio/kimi-plan-calculator" in text
+
+
+def test_report_day2_verdicts_and_day5_chart() -> None:
+    d1 = _entry("2026-12-10", 26.90, 0.130, 232.00)
+    # Almost unchanged (+0.4% cost -> 几乎没有缩水)
+    d2_flat_up = _entry("2026-12-11", 27.01, 0.131, 232.90)
+    assert compare_entries(d2_flat_up, d1).verdict == "几乎没有缩水"
+    # Almost unchanged (-0.4% cost -> 几乎没有膨胀)
+    d2_flat_dn = _entry("2026-12-11", 26.80, 0.129, 231.00)
+    assert compare_entries(d2_flat_dn, d1).verdict == "几乎没有膨胀"
+    # Significant cost increase (+15% -> 缩水了)
+    d2_shrink = _entry("2026-12-11", 31.00, 0.150, 267.00)
+    assert compare_entries(d2_shrink, d1).verdict == "缩水了"
+    # Significant cost decrease (-15% -> 增加了)
+    d2_expand = _entry("2026-12-11", 22.80, 0.110, 197.00)
+    assert compare_entries(d2_expand, d1).verdict == "增加了"
+
+    hist4 = [
+        _entry("2026-12-10", 26.90, 0.130, 232.0),
+        _entry("2026-12-11", 26.95, 0.132, 232.5),
+        _entry("2026-12-12", 26.85, 0.128, 231.8),
+        _entry("2026-12-13", 27.00, 0.134, 233.0),
+    ]
+    assert should_show_chart(hist4) is False
+    text4 = render_report(hist4, image_key="img_should_not_appear")
+    assert "结论：与昨日相比额度 几乎没有缩水" in text4
+    assert "img_should_not_appear" not in text4
+
+    hist5 = hist4 + [_entry("2026-12-14", 29.50, 0.145, 255.0)]
+    assert should_show_chart(hist5) is True
+    text5 = render_report(hist5, image_key="img_v3_test_chart")
+    assert "结论：与昨日相比额度 缩水了" in text5
+    assert "![7日内趋势图](img_v3_test_chart)" in text5
+
+
+def test_storage_and_chart_rendering(tmp_path: Path) -> None:
+    run = _real_2026_12_10_run()
+    entry, history, daily_path = save_measurement(
+        tmp_path / "data",
+        run,
+        now=datetime(2026, 12, 10, 10, 50, 0, tzinfo=CST),
+    )
+    assert daily_path.exists()
+    assert len(history) == 1
+    assert load_history(tmp_path / "data")[0].date == "2026-12-10"
+
+    # Verify 7-day chart renders cleanly to PNG
+    hist6 = [
+        _entry("2026-12-10", 26.90, 0.125, 232.19),
+        _entry("2026-12-11", 26.85, 0.134, 231.72),
+        _entry("2026-12-12", 26.92, 0.131, 232.40),
+        _entry("2026-12-13", 27.01, 0.136, 233.10),
+        _entry("2026-12-14", 26.88, 0.130, 231.95),
+        _entry("2026-12-15", 26.94, 0.133, 232.60),
+    ]
+    out_png = render_7d_trend_chart(hist6, tmp_path / "trend.png")
+    assert out_png is not None and out_png.exists() and out_png.stat().st_size > 10_000
+
+
+if __name__ == "__main__":
+    test_real_data_cumulative_ols_and_lp_bounds()
+    test_detects_concurrent_usage_contamination()
+    test_detects_window_reset_rollover()
+    test_report_day1_hides_conclusion_and_chart()
+    test_report_day2_verdicts_and_day5_chart()
+    with tempfile.TemporaryDirectory() as td:
+        test_storage_and_chart_rendering(Path(td))
+    print("ALL TESTS PASSED!")
