@@ -70,7 +70,17 @@ pip install -e .
 python scripts/kimi_login.py
 ```
 
-### 2. 配置 GitHub 仓库 Secrets
+### 2. 获取飞书 User 身份凭证（以本人名义发外部话题群）
+
+由于外部用户群（如「Kimi Code用户群」话题群）无法拉入自定义应用机器人，推荐使用 **飞书 User 身份（`im:message.send_as_user` + `im:resource` + `offline_access`）** 以你本人名义发新话题：
+
+```bash
+python scripts/feishu_user_login.py --set-gh-repo qkunio/kimi-plan-calculator
+```
+
+该脚本会签发不绑定本机硬件 DPoP 的便携 `FEISHU_USER_REFRESH_TOKEN`，供 Ubuntu GitHub Actions 每日刷新并自动轮换回写。
+
+### 3. 配置 GitHub 仓库 Secrets
 
 在仓库 `Settings → Secrets and variables → Actions` 中添加：
 
@@ -78,12 +88,13 @@ python scripts/kimi_login.py
 | :--- | :--- | :--- |
 | `KIMI_REFRESH_TOKEN` | 是 | 由 `scripts/kimi_login.py` 生成的独立 refresh token |
 | `KIMI_DEVICE_ID` | 是 | 由 `scripts/kimi_login.py` 生成的独立 device_id |
-| `GH_SECRETS_TOKEN` | 强烈推荐 | 具有本仓库 `Secrets: Read and write` 权限的 Fine-grained PAT，用于每日 OAuth 轮换后自动回写最新 `KIMI_REFRESH_TOKEN`，避免过期 |
-| `FEISHU_APP_ID` | 是 | 飞书自建应用 App ID（需将应用机器人拉入目标「kimi用户群」并开通 `im:message`、`im:resource` 权限） |
+| `GH_SECRETS_TOKEN` | 强烈推荐 | 具有本仓库 `Secrets: Read and write` 权限的 Fine-grained PAT，用于每日 OAuth 轮换后自动回写最新 `KIMI_REFRESH_TOKEN` 与 `FEISHU_USER_REFRESH_TOKEN` |
+| `FEISHU_APP_ID` | 是 | 飞书自建应用 App ID |
 | `FEISHU_APP_SECRET` | 是 | 飞书自建应用 App Secret |
-| `FEISHU_CHAT_ID` | 是 | 目标飞书群的 `chat_id`（`oc_xxx`，机器人入群后可通过 `lark-cli im +chat-list` 查询） |
+| `FEISHU_USER_REFRESH_TOKEN` | 外部话题群必填 | 由 `scripts/feishu_user_login.py` 签发的便携用户刷新凭证（以你本人名义发话题；未设置时自动回退为机器人模式） |
+| `FEISHU_CHAT_ID` | 是 | 目标飞书话题群 `chat_id`（`oc_xxx`，可通过 `lark-cli im +chat-search --as user --query kimi` 获取） |
 
-### 3. 本地测试
+### 4. 本地测试
 
 ```bash
 pip install -e .

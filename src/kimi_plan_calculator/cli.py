@@ -34,7 +34,8 @@ def _cmd_measure(args: argparse.Namespace) -> int:
     if args.report_out:
         out_p = Path(args.report_out)
         out_p.parent.mkdir(parents=True, exist_ok=True)
-        out_p.write_text(report_text, encoding="utf-8", newline="\n")
+        with out_p.open("w", encoding="utf-8", newline="\n") as fh:
+            fh.write(report_text)
 
     meta = {
         "date": entry.date,
@@ -76,7 +77,8 @@ def _cmd_render(args: argparse.Namespace) -> int:
     if args.report_out:
         out_p = Path(args.report_out)
         out_p.parent.mkdir(parents=True, exist_ok=True)
-        out_p.write_text(report_text, encoding="utf-8", newline="\n")
+        with out_p.open("w", encoding="utf-8", newline="\n") as fh:
+            fh.write(report_text)
 
     print(report_text)
     if chart_path:

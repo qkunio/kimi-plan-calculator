@@ -150,3 +150,50 @@ def render_report(
 
     lines.append(f"算法：{repo_url} ，欢迎查看代码指出错误")
     return "\n".join(lines)
+
+
+def render_feishu_post_payload(
+    history: list[HistoryEntry],
+    *,
+    repo_url: str = REPO_URL,
+    image_key: Optional[str] = None,
+) -> dict:
+    """Render Feishu `msg_type=post` content JSON optimized for 话题群 (topic groups).
+
+    In a Feishu topic group, `zh_cn.title` renders as the topic headline, body rows
+    render cleanly line-by-line, and Day 5+ embeds the uploaded trend chart image.
+    """
+    if not history:
+        raise ValueError("Cannot render Feishu post with empty history")
+
+    today = history[-1]
+    rows: list[list[dict[str, str]]] = [
+        [{"tag": "text", "text": f"测量（{today.plan_label} · {today.model} · {today.date}）"}],
+        [{"tag": "text", "text": f"输入单价：每1M消耗 {_fmt_pct(today.input_5h_pct, 2)}5h额度，{_fmt_pct(today.input_month_pct, 2)}月额度"}],
+        [{"tag": "text", "text": f"缓存单价：每1M消耗 {_fmt_pct(today.cache_5h_pct, 3)}5h额度，{_fmt_pct(today.cache_month_pct, 3)}月额度"}],
+        [{"tag": "text", "text": f"输出单价：每1M消耗 {_fmt_pct(today.output_5h_pct, 2)}5h额度，{_fmt_pct(today.output_month_pct, 2)}月额度"}],
+    ]
+
+    if len(history) >= 2:
+        prev = history[-2]
+        cmp = compare_entries(today, prev)
+        rows.append([{"tag": "text", "text": f"结论：与昨日相比额度 {cmp.verdict}（{cmp.detail_text}）"}])
+
+    if not today.is_clean:
+        rows.append([{"tag": "text", "text": "⚠️ 注：本次测量检测到窗口重置或并发用量波动，结果可能含额外误差，详见仓库当日原始记录。"}])
+
+    if should_show_chart(history) and image_key:
+        rows.append([{"tag": "img", "image_key": image_key}])
+
+    rows.append([
+        {"tag": "text", "text": "算法："},
+        {"tag": "a", "text": repo_url, "href": repo_url},
+        {"tag": "text", "text": " ，欢迎查看代码指出错误"},
+    ])
+
+    return {
+        "zh_cn": {
+            "title": "【今天KimiCode订阅缩水了吗】",
+            "content": rows,
+        }
+    }

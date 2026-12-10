@@ -66,22 +66,22 @@ jobs:
             --chart-out charts/latest_7d.png \
             --report-out out/report.md \
             --meta-out out/meta.json \
-            --rotated-token-out out/rotated_refresh_token.txt
+            --rotated-token-out out/rotated_kimi_refresh_token.txt
 
       - name: Persist rotated KIMI_REFRESH_TOKEN to GitHub Secrets
         if: always()
         env:
           GH_TOKEN: ${{ secrets.GH_SECRETS_TOKEN }}
         run: |
-          if [ -s out/rotated_refresh_token.txt ]; then
+          if [ -s out/rotated_kimi_refresh_token.txt ]; then
             if [ -n "$GH_TOKEN" ]; then
-              gh secret set KIMI_REFRESH_TOKEN --repo "${{ github.repository }}" < out/rotated_refresh_token.txt
+              gh secret set KIMI_REFRESH_TOKEN --repo "${{ github.repository }}" < out/rotated_kimi_refresh_token.txt
               echo "Updated KIMI_REFRESH_TOKEN secret after OAuth rotation."
             else
-              echo "::warning::Kimi rotated refresh_token, but GH_SECRETS_TOKEN is not configured. Future runs may fail once the old refresh token is invalidated."
+              echo "::warning::Kimi rotated refresh_token, but GH_SECRETS_TOKEN is not configured."
             fi
           fi
-          rm -f out/rotated_refresh_token.txt
+          rm -f out/rotated_kimi_refresh_token.txt
 
       - name: Commit & push daily measurement data and chart
         run: |
@@ -100,22 +100,25 @@ jobs:
             git push origin HEAD:main
           fi
 
-      - name: Install official Feishu CLI (@larksuite/cli)
-        if: ${{ inputs.skip_feishu != true }}
+      - name: Install official Feishu CLI (@larksuite/cli) for bot fallback
+        if: ${{ inputs.skip_feishu != true && secrets.FEISHU_USER_REFRESH_TOKEN == '' }}
         run: npm install -g @larksuite/cli
 
-      - name: Initialize lark-cli bot identity & push to Feishu group
+      - name: Push daily report to Feishu 话题群 (User Identity or lark-cli bot)
         if: ${{ inputs.skip_feishu != true }}
         env:
           FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
           FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
           FEISHU_CHAT_ID: ${{ secrets.FEISHU_CHAT_ID }}
+          FEISHU_USER_REFRESH_TOKEN: ${{ secrets.FEISHU_USER_REFRESH_TOKEN }}
           REPO_URL: https://github.com/${{ github.repository }}
         run: |
-          printf '%s' "$FEISHU_APP_SECRET" | lark-cli config init \
-            --app-id "$FEISHU_APP_ID" \
-            --app-secret-stdin \
-            --brand feishu
+          if [ -z "$FEISHU_USER_REFRESH_TOKEN" ]; then
+            printf '%s' "$FEISHU_APP_SECRET" | lark-cli config init \
+              --app-id "$FEISHU_APP_ID" \
+              --app-secret-stdin \
+              --brand feishu
+          fi
           DRY_FLAG=""
           if [ "${{ inputs.dry_run_feishu }}" = "true" ]; then
             DRY_FLAG="--dry-run"
@@ -123,5 +126,22 @@ jobs:
           python scripts/send_feishu.py \
             --data-dir data \
             --chart-path charts/latest_7d.png \
-            --report-out out/report_feishu.md \
+            --post-out out/post_feishu.json \
+            --rotated-token-out out/rotated_feishu_refresh_token.txt \
+            --identity "${FEISHU_IDENTITY:-bot}" \
             $DRY_FLAG
+
+      - name: Persist rotated FEISHU_USER_REFRESH_TOKEN to GitHub Secrets
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GH_SECRETS_TOKEN }}
+        run: |
+          if [ -s out/rotated_feishu_refresh_token.txt ]; then
+            if [ -n "$GH_TOKEN" ]; then
+              gh secret set FEISHU_USER_REFRESH_TOKEN --repo "${{ github.repository }}" < out/rotated_feishu_refresh_token.txt
+              echo "Updated FEISHU_USER_REFRESH_TOKEN secret after OAuth rotation."
+            else
+              echo "::warning::Feishu rotated user refresh_token, but GH_SECRETS_TOKEN is not configured."
+            fi
+          fi
+          rm -f out/rotated_feishu_refresh_token.txt

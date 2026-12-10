@@ -9,7 +9,7 @@ from pathlib import Path
 from kimi_plan_calculator.chart import render_7d_trend_chart
 from kimi_plan_calculator.client import QuotaSnapshot, TokenUsage
 from kimi_plan_calculator.probe import MeasurementRun
-from kimi_plan_calculator.report import compare_entries, render_report, should_show_chart
+from kimi_plan_calculator.report import compare_entries, render_feishu_post_payload, render_report, should_show_chart
 from kimi_plan_calculator.solver import ProbeBlock, solve_unit_prices
 from kimi_plan_calculator.storage import HistoryEntry, load_history, save_measurement
 
@@ -148,6 +148,15 @@ def test_report_day2_verdicts_and_day5_chart() -> None:
     text5 = render_report(hist5, image_key="img_v3_test_chart")
     assert "结论：与昨日相比额度 缩水了" in text5
     assert "![7日内趋势图](img_v3_test_chart)" in text5
+
+    post1 = render_feishu_post_payload([d1], image_key="img_ignored")
+    assert post1["zh_cn"]["title"] == "【今天KimiCode订阅缩水了吗】"
+    assert not any(row[0].get("tag") == "img" for row in post1["zh_cn"]["content"])
+    assert not any("结论：" in row[0].get("text", "") for row in post1["zh_cn"]["content"])
+
+    post5 = render_feishu_post_payload(hist5, image_key="img_v3_test_chart")
+    assert any(row[0].get("tag") == "img" and row[0].get("image_key") == "img_v3_test_chart" for row in post5["zh_cn"]["content"])
+    assert any("结论：与昨日相比额度 缩水了" in row[0].get("text", "") for row in post5["zh_cn"]["content"])
 
 
 def test_storage_and_chart_rendering(tmp_path: Path) -> None:
