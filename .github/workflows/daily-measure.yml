@@ -6,6 +6,10 @@ on:
     - cron: "30 3 * * *"
   workflow_dispatch:
     inputs:
+      skip_measure:
+        description: "跳过重新测算（直接用仓库已有最新数据重发飞书）"
+        type: boolean
+        default: false
       skip_feishu:
         description: "跳过飞书群推送（仅测算并存仓库）"
         type: boolean
@@ -52,6 +56,7 @@ jobs:
         run: pip install --no-cache-dir -e .
 
       - name: Run daily Kimi Code unit-price measurement
+        if: ${{ inputs.skip_measure != true }}
         env:
           KIMI_REFRESH_TOKEN: ${{ secrets.KIMI_REFRESH_TOKEN }}
           KIMI_DEVICE_ID: ${{ secrets.KIMI_DEVICE_ID }}
@@ -84,6 +89,7 @@ jobs:
           rm -f out/rotated_kimi_refresh_token.txt
 
       - name: Commit & push daily measurement data and chart
+        if: ${{ inputs.skip_measure != true }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -109,6 +115,7 @@ jobs:
           FEISHU_USER_REFRESH_TOKEN: ${{ secrets.FEISHU_USER_REFRESH_TOKEN }}
           REPO_URL: https://github.com/${{ github.repository }}
         run: |
+          mkdir -p out
           if [ -z "$FEISHU_USER_REFRESH_TOKEN" ]; then
             npm install -g @larksuite/cli
             printf '%s' "$FEISHU_APP_SECRET" | lark-cli config init \

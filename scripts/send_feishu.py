@@ -225,14 +225,15 @@ def main() -> int:
     if not history:
         raise RuntimeError("data/history.json is empty; run `kimi-plan-calculator measure` first.")
 
-    user_refresh = os.getenv("FEISHU_USER_REFRESH_TOKEN", "").strip()
-    app_id = os.getenv("FEISHU_APP_ID", "").strip()
-    app_secret = os.getenv("FEISHU_APP_SECRET", "").strip()
+    user_refresh = os.getenv("FEISHU_USER_REFRESH_TOKEN", "").lstrip("\ufeff").strip()
+    app_id = os.getenv("FEISHU_APP_ID", "").lstrip("\ufeff").strip()
+    app_secret = os.getenv("FEISHU_APP_SECRET", "").lstrip("\ufeff").strip()
+    chat_id = args.chat_id.lstrip("\ufeff").strip()
 
     if user_refresh and app_id and app_secret:
         _send_via_user_oauth(
             history=history,
-            chat_id=args.chat_id,
+            chat_id=chat_id,
             chart_file=Path(args.chart_path),
             post_out=Path(args.post_out),
             repo_url=args.repo_url,
@@ -245,7 +246,7 @@ def main() -> int:
     else:
         _send_via_lark_cli(
             history=history,
-            chat_id=args.chat_id,
+            chat_id=chat_id,
             identity=args.identity,
             chart_file=Path(args.chart_path),
             post_out=Path(args.post_out),
