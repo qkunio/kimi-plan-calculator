@@ -158,7 +158,6 @@ class KimiDirectClient:
         messages: list[dict[str, str]],
         *,
         max_tokens: int,
-        temperature: float = 0.0,
     ) -> TokenUsage:
         last_err: Optional[Exception] = None
         for attempt in range(3):
@@ -169,13 +168,13 @@ class KimiDirectClient:
                         "model": self.model,
                         "messages": messages,
                         "max_tokens": max_tokens,
-                        "temperature": temperature,
                     },
                 )
                 if resp.status_code in (429, 500, 502, 503, 504) and attempt < 2:
                     time.sleep(3.0 * (attempt + 1))
                     continue
-                resp.raise_for_status()
+                if resp.status_code >= 400:
+                    raise RuntimeError(f"HTTP {resp.status_code} from /chat/completions: {resp.text[:400]}")
                 usage = resp.json().get("usage") or {}
                 prompt_total = int(usage.get("prompt_tokens") or 0)
                 cached = usage.get("cached_tokens")
