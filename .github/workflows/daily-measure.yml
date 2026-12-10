@@ -2,8 +2,8 @@ name: Daily Kimi Plan Measure & Feishu Push
 
 on:
   schedule:
-    # 每天北京时间 19:00 (UTC 11:00)
-    - cron: "0 11 * * *"
+    # 每天北京时间 11:30 (UTC 03:30)
+    - cron: "30 3 * * *"
   workflow_dispatch:
     inputs:
       skip_feishu:
