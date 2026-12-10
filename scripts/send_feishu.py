@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""Deliver the daily Kimi Code quota report (and 7-day trend chart) to a Feishu group/话题群.
+"""Deliver the daily Kimi Code quota report (and 7-day trend chart) to a Feishu user DM or group.
 
-Supports two authentication modes:
-  1. Portable User OAuth (`FEISHU_USER_REFRESH_TOKEN` + `FEISHU_APP_ID` + `FEISHU_APP_SECRET`):
-     Refreshes `user_access_token` via Feishu OAuth v3 (`https://accounts.feishu.cn/oauth/v3/token`),
-     writes the rotated `refresh_token` to `--rotated-token-out` for GitHub Secrets persistence,
-     and sends as YOUR user identity — works for external 话题群 where bots cannot join.
-  2. Official Feishu CLI (`lark-cli`, `--identity user|bot`):
-     Uses local `lark-cli` login (ideal for local runs or internal groups with a bot).
+Auto-detects target type from `FEISHU_CHAT_ID`:
+  - `ou_...` -> `receive_id_type=open_id` (personal DM)
+  - `oc_...` -> `receive_id_type=chat_id` (group / 话题群)
+
+Authentication strategy:
+  1. For personal DM (`ou_...`), prefers Bot `tenant_access_token` (never expires,
+     triggers real Feishu push notifications) when `FEISHU_APP_ID` + `FEISHU_APP_SECRET`
+     are set, and automatically falls back to User OAuth (`FEISHU_USER_REFRESH_TOKEN`)
+     if the bot lacks `im:message:send_as_bot`.
+  2. For group chats (`oc_...`), prefers User OAuth (`FEISHU_USER_REFRESH_TOKEN`) if set
+     (supporting rotation via `--rotated-token-out`), else falls back to Bot API / `lark-cli`.
 """
 
 from __future__ import annotations
@@ -27,6 +31,18 @@ from kimi_plan_calculator.storage import load_history
 
 FEISHU_ACCOUNTS = os.getenv("FEISHU_ACCOUNTS_HOST", "https://accounts.feishu.cn").rstrip("/")
 FEISHU_OPEN_API = os.getenv("FEISHU_OPEN_API_HOST", "https://open.feishu.cn").rstrip("/")
+
+
+def _clean_secret(val: str) -> str:
+    return val.lstrip("\ufeff").strip()
+
+
+def _receive_id_type(target_id: str) -> str:
+    if target_id.startswith("ou_"):
+        return "open_id"
+    if target_id.startswith("on_"):
+        return "union_id"
+    return "chat_id"
 
 
 def _lark_bin() -> str:
@@ -68,6 +84,19 @@ def _extract_image_key(raw_json: str) -> str:
     return str(key)
 
 
+def _get_tenant_access_token(app_id: str, app_secret: str) -> str:
+    resp = httpx.post(
+        f"{FEISHU_OPEN_API}/open-apis/auth/v3/tenant_access_token/internal",
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        json={"app_id": app_id, "app_secret": app_secret},
+        timeout=30.0,
+    )
+    data = resp.json()
+    if resp.status_code != 200 or data.get("code", 0) != 0 or not data.get("tenant_access_token"):
+        raise RuntimeError(f"Feishu tenant_access_token failed (HTTP {resp.status_code}): {data}")
+    return str(data["tenant_access_token"])
+
+
 def _refresh_feishu_user_token(
     app_id: str,
     app_secret: str,
@@ -96,28 +125,16 @@ def _refresh_feishu_user_token(
     return str(data["access_token"])
 
 
-def _send_via_user_oauth(
+def _send_via_open_api(
     *,
+    mode: str,
+    access_token: str,
     history,
-    chat_id: str,
+    target_id: str,
     chart_file: Path,
     post_out: Path,
     repo_url: str,
-    app_id: str,
-    app_secret: str,
-    user_refresh_token: str,
-    rotated_token_out: Optional[Path],
-    dry_run: bool,
-) -> None:
-    if dry_run:
-        image_key = "img_dry_run_placeholder" if (should_show_chart(history) and chart_file.exists()) else None
-        post_obj = render_feishu_post_payload(history, repo_url=repo_url, image_key=image_key)
-        post_out.parent.mkdir(parents=True, exist_ok=True)
-        post_out.write_text(json.dumps(post_obj, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(json.dumps({"ok": True, "mode": "user_oauth", "dry_run": True, "chat_id": chat_id, "post": post_obj}, ensure_ascii=False, indent=2))
-        return
-
-    access_token = _refresh_feishu_user_token(app_id, app_secret, user_refresh_token, rotated_token_out)
+) -> dict:
     auth_headers = {"Authorization": f"Bearer {access_token}"}
 
     image_key: Optional[str] = None
@@ -136,35 +153,41 @@ def _send_via_user_oauth(
         if body.get("code", 0) != 0:
             raise RuntimeError(f"Feishu image upload API error: {body}")
         image_key = _extract_image_key(up.text)
-        print(f"Uploaded trend chart as user: image_key={image_key}")
+        print(f"Uploaded trend chart ({mode}): image_key={image_key}")
 
     post_obj = render_feishu_post_payload(history, repo_url=repo_url, image_key=image_key)
     post_out.parent.mkdir(parents=True, exist_ok=True)
     post_out.write_text(json.dumps(post_obj, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    rid_type = _receive_id_type(target_id)
     msg = httpx.post(
         f"{FEISHU_OPEN_API}/open-apis/im/v1/messages",
-        params={"receive_id_type": "chat_id"},
+        params={"receive_id_type": rid_type},
         headers={**auth_headers, "Content-Type": "application/json"},
         json={
-            "receive_id": chat_id,
+            "receive_id": target_id,
             "msg_type": "post",
             "content": json.dumps(post_obj, ensure_ascii=False),
         },
         timeout=30.0,
     )
     if msg.status_code >= 400:
-        raise RuntimeError(f"Feishu message send HTTP {msg.status_code}: {msg.text[:800]}")
+        raise RuntimeError(f"Feishu message send ({mode}) HTTP {msg.status_code}: {msg.text[:800]}")
     mbody = msg.json()
     if mbody.get("code", 0) != 0:
-        raise RuntimeError(f"Feishu message send API error: {mbody}")
-    print(json.dumps({"ok": True, "mode": "user_oauth", "message_id": (mbody.get("data") or {}).get("message_id")}, ensure_ascii=False))
+        raise RuntimeError(f"Feishu message send ({mode}) API error: {mbody}")
+    return {
+        "ok": True,
+        "mode": mode,
+        "receive_id_type": rid_type,
+        "message_id": (mbody.get("data") or {}).get("message_id"),
+    }
 
 
 def _send_via_lark_cli(
     *,
     history,
-    chat_id: str,
+    target_id: str,
     identity: str,
     chart_file: Path,
     post_out: Path,
@@ -193,10 +216,11 @@ def _send_via_lark_cli(
     post_out.write_text(json.dumps(post_obj, ensure_ascii=False), encoding="utf-8")
 
     rel_post = os.path.relpath(post_out.resolve(), Path.cwd().resolve()).replace("\\", "/")
+    target_flag = "--user-id" if target_id.startswith("ou_") else "--chat-id"
     send_cmd = [
         "im", "+messages-send",
         "--as", identity,
-        "--chat-id", chat_id,
+        target_flag, target_id,
         "--msg-type", "post",
         "--content", f"@{rel_post}",
         "--format", "json",
@@ -209,52 +233,91 @@ def _send_via_lark_cli(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Deliver daily report to Feishu group / 话题群.")
+    parser = argparse.ArgumentParser(description="Deliver daily report to Feishu DM (ou_xxx) or group (oc_xxx).")
     parser.add_argument("--data-dir", default="data")
     parser.add_argument("--chart-path", default="charts/latest_7d.png")
     parser.add_argument("--post-out", default="out/post_feishu.json")
     parser.add_argument("--rotated-token-out", default=None)
     parser.add_argument("--chat-id", default=os.getenv("FEISHU_CHAT_ID", ""))
-    parser.add_argument("--identity", default=os.getenv("FEISHU_IDENTITY", "user"), choices=["bot", "user"])
+    parser.add_argument("--identity", default=os.getenv("FEISHU_IDENTITY", "auto"), choices=["auto", "bot", "user"])
     parser.add_argument("--repo-url", default=os.getenv("REPO_URL", REPO_URL))
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
-    if not args.chat_id:
-        raise RuntimeError("FEISHU_CHAT_ID is required (pass --chat-id or set FEISHU_CHAT_ID).")
+    target_id = _clean_secret(args.chat_id)
+    if not target_id:
+        raise RuntimeError("FEISHU_CHAT_ID is required (oc_xxx for group or ou_xxx for DM).")
 
     history = load_history(Path(args.data_dir))
     if not history:
         raise RuntimeError("data/history.json is empty; run `kimi-plan-calculator measure` first.")
 
-    user_refresh = os.getenv("FEISHU_USER_REFRESH_TOKEN", "").lstrip("\ufeff").strip()
-    app_id = os.getenv("FEISHU_APP_ID", "").lstrip("\ufeff").strip()
-    app_secret = os.getenv("FEISHU_APP_SECRET", "").lstrip("\ufeff").strip()
-    chat_id = args.chat_id.lstrip("\ufeff").strip()
+    user_refresh = _clean_secret(os.getenv("FEISHU_USER_REFRESH_TOKEN", ""))
+    app_id = _clean_secret(os.getenv("FEISHU_APP_ID", ""))
+    app_secret = _clean_secret(os.getenv("FEISHU_APP_SECRET", ""))
+    chart_file = Path(args.chart_path)
+    post_out = Path(args.post_out)
+    rotated_out = Path(args.rotated_token_out) if args.rotated_token_out else None
 
-    if user_refresh and app_id and app_secret:
-        _send_via_user_oauth(
-            history=history,
-            chat_id=chat_id,
-            chart_file=Path(args.chart_path),
-            post_out=Path(args.post_out),
-            repo_url=args.repo_url,
-            app_id=app_id,
-            app_secret=app_secret,
-            user_refresh_token=user_refresh,
-            rotated_token_out=Path(args.rotated_token_out) if args.rotated_token_out else None,
-            dry_run=args.dry_run,
-        )
-    else:
-        _send_via_lark_cli(
-            history=history,
-            chat_id=chat_id,
-            identity=args.identity,
-            chart_file=Path(args.chart_path),
-            post_out=Path(args.post_out),
-            repo_url=args.repo_url,
-            dry_run=args.dry_run,
-        )
+    if args.dry_run and app_id and app_secret:
+        image_key = "img_dry_run_placeholder" if (should_show_chart(history) and chart_file.exists()) else None
+        post_obj = render_feishu_post_payload(history, repo_url=args.repo_url, image_key=image_key)
+        post_out.parent.mkdir(parents=True, exist_ok=True)
+        post_out.write_text(json.dumps(post_obj, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(json.dumps({
+            "ok": True,
+            "dry_run": True,
+            "receive_id_type": _receive_id_type(target_id),
+            "post": post_obj,
+        }, ensure_ascii=False, indent=2))
+        return 0
+
+    if app_id and app_secret:
+        is_dm = target_id.startswith("ou_")
+        # For personal DM, try Bot tenant_access_token first (never expires, triggers real push notification).
+        # Fallback cleanly to User OAuth if bot lacks im:message:send_as_bot.
+        if (args.identity == "bot") or (args.identity == "auto" and is_dm):
+            try:
+                tat = _get_tenant_access_token(app_id, app_secret)
+                res = _send_via_open_api(
+                    mode="bot_api",
+                    access_token=tat,
+                    history=history,
+                    target_id=target_id,
+                    chart_file=chart_file,
+                    post_out=post_out,
+                    repo_url=args.repo_url,
+                )
+                print(json.dumps(res, ensure_ascii=False))
+                return 0
+            except Exception as bot_err:
+                if not user_refresh or args.identity == "bot":
+                    raise
+                print(f"Bot DM send failed ({bot_err}); falling back to user_oauth...")
+
+        if user_refresh:
+            uat = _refresh_feishu_user_token(app_id, app_secret, user_refresh, rotated_out)
+            res = _send_via_open_api(
+                mode="user_oauth",
+                access_token=uat,
+                history=history,
+                target_id=target_id,
+                chart_file=chart_file,
+                post_out=post_out,
+                repo_url=args.repo_url,
+            )
+            print(json.dumps(res, ensure_ascii=False))
+            return 0
+
+    _send_via_lark_cli(
+        history=history,
+        target_id=target_id,
+        identity="user" if args.identity == "auto" else args.identity,
+        chart_file=chart_file,
+        post_out=post_out,
+        repo_url=args.repo_url,
+        dry_run=args.dry_run,
+    )
     return 0
 
 

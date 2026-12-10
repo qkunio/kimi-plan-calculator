@@ -132,7 +132,7 @@ jobs:
             --chart-path charts/latest_7d.png \
             --post-out out/post_feishu.json \
             --rotated-token-out out/rotated_feishu_refresh_token.txt \
-            --identity "${FEISHU_IDENTITY:-bot}" \
+            --identity "${FEISHU_IDENTITY:-auto}" \
             $DRY_FLAG
 
       - name: Persist rotated FEISHU_USER_REFRESH_TOKEN to GitHub Secrets
