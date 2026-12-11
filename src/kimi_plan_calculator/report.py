@@ -137,7 +137,7 @@ def render_report(
     if len(history) >= 2:
         prev = history[-2]
         cmp = compare_entries(today, prev)
-        lines.append(f"结论：与昨日相比额度 {cmp.verdict}（{cmp.detail_text}）")
+        lines.append(f"**结论：与昨日相比额度 {cmp.verdict}**（{cmp.detail_text}）")
 
     if not today.is_clean:
         lines.append("⚠️ 注：本次测量检测到窗口重置或并发用量波动，结果可能含额外误差，详见仓库当日原始记录。")
@@ -196,4 +196,179 @@ def render_feishu_post_payload(
             "title": "【今天KimiCode订阅缩水了吗】",
             "content": rows,
         }
+    }
+
+
+def _fmt_signed_pct(change_pct: float) -> str:
+    sign = "+" if change_pct >= 0 else ""
+    return f"{sign}{change_pct:.2f}%"
+
+
+def _fmt_cst_display(measured_at_cst: str) -> str:
+    # "2026-12-11T02:51:21+08:00" -> "2026-12-11 02:51 (UTC+8)"
+    if "T" in measured_at_cst:
+        date_part, rest = measured_at_cst.split("T", 1)
+        return f"{date_part} {rest[:5]} (UTC+8)"
+    return f"{measured_at_cst} (UTC+8)"
+
+
+def render_feishu_card_payload(
+    history: list[HistoryEntry],
+    *,
+    repo_url: str = REPO_URL,
+    image_key: Optional[str] = None,
+) -> dict:
+    """Render a Feishu Interactive Card (JSON Schema 2.0) with a native table.
+
+    Formatting rules:
+      - Header color reflects verdict: red (缩水了), green (增加了), blue (Day 1 / 几乎没变).
+      - Native `table` displays Input / Cache Read / Output per-1M quota costs (5h & month),
+        plus day-over-day 5h delta starting on Day 2.
+      - Conclusion line is bold (`**结论：与昨日相比额度 xxx**`), while details inside
+        parentheses `（...）` are NOT bold. Hidden on Day 1.
+      - 7-day trend chart (`img`) is embedded starting on Day 5 when `image_key` is provided.
+    """
+    if not history:
+        raise ValueError("Cannot render Feishu card with empty history")
+
+    today = history[-1]
+    cmp: Optional[ComparisonSummary] = compare_entries(today, history[-2]) if len(history) >= 2 else None
+
+    if cmp is None:
+        header_template = "blue"
+    elif cmp.verdict == "缩水了":
+        header_template = "red"
+    elif cmp.verdict == "增加了":
+        header_template = "green"
+    else:
+        header_template = "blue"
+
+    columns: list[dict[str, str]] = [
+        {"name": "item", "display_name": "计费项", "data_type": "text", "width": "auto"},
+        {
+            "name": "cost_5h",
+            "display_name": "5h额度 / 1M",
+            "data_type": "lark_md",
+            "width": "auto",
+            "horizontal_align": "right",
+        },
+        {
+            "name": "cost_month",
+            "display_name": "月额度 / 1M",
+            "data_type": "lark_md",
+            "width": "auto",
+            "horizontal_align": "right",
+        },
+    ]
+    if cmp is not None:
+        columns.append({
+            "name": "delta_5h",
+            "display_name": "较昨日(5h)",
+            "data_type": "lark_md",
+            "width": "auto",
+            "horizontal_align": "right",
+        })
+
+    def _row(label: str, c5h: str, cmt: str, delta: Optional[float]) -> dict[str, str]:
+        r: dict[str, str] = {
+            "item": label,
+            "cost_5h": f"**{c5h}**",
+            "cost_month": cmt,
+        }
+        if cmp is not None and delta is not None:
+            r["delta_5h"] = _fmt_signed_pct(delta)
+        return r
+
+    rows = [
+        _row(
+            "输入 (Input)",
+            _fmt_pct(today.input_5h_pct, 2),
+            _fmt_pct(today.input_month_pct, 2),
+            cmp.input_5h_change_pct if cmp else None,
+        ),
+        _row(
+            "缓存 (Cache)",
+            _fmt_pct(today.cache_5h_pct, 3),
+            _fmt_pct(today.cache_month_pct, 3),
+            cmp.cache_5h_change_pct if cmp else None,
+        ),
+        _row(
+            "输出 (Output)",
+            _fmt_pct(today.output_5h_pct, 2),
+            _fmt_pct(today.output_month_pct, 2),
+            cmp.output_5h_change_pct if cmp else None,
+        ),
+    ]
+
+    elements: list[dict] = [
+        {
+            "tag": "table",
+            "page_size": 5,
+            "row_height": "low",
+            "header_style": {
+                "text_align": "left",
+                "text_size": "normal",
+                "background_style": "grey",
+                "bold": True,
+                "lines": 1,
+            },
+            "columns": columns,
+            "rows": rows,
+        }
+    ]
+
+    # Day 2+: bold conclusion, unbolded parentheses details
+    if cmp is not None:
+        elements.append({
+            "tag": "markdown",
+            "content": f"**结论：与昨日相比额度 {cmp.verdict}**（{cmp.detail_text}）",
+        })
+
+    if not today.is_clean:
+        elements.append({
+            "tag": "markdown",
+            "content": "<font color='orange'>⚠️ 注：本次测量检测到窗口重置或并发用量波动，结果可能含额外误差，详见仓库当日原始记录。</font>",
+        })
+
+    # Day 5+: embed uploaded 7-day trend chart
+    if should_show_chart(history) and image_key:
+        elements.append({
+            "tag": "img",
+            "img_key": image_key,
+            "scale_type": "fit_horizontal",
+            "preview": True,
+            "alt": {
+                "tag": "plain_text",
+                "content": "近7日单价趋势图",
+            },
+        })
+
+    elements.append({"tag": "hr"})
+    elements.append({
+        "tag": "markdown",
+        "content": (
+            f"算法：[{repo_url}]({repo_url}) ，欢迎查看代码指出错误\n"
+            f"<font color='grey'>测量时间：{_fmt_cst_display(today.measured_at_cst)}</font>"
+        ),
+    })
+
+    return {
+        "schema": "2.0",
+        "config": {
+            "wide_screen_mode": True,
+        },
+        "header": {
+            "title": {
+                "tag": "plain_text",
+                "content": "今天KimiCode订阅缩水了吗",
+            },
+            "subtitle": {
+                "tag": "plain_text",
+                "content": f"测量（{today.plan_label} · {today.model} · {today.date}）",
+            },
+            "template": header_template,
+        },
+        "body": {
+            "elements": elements,
+        },
     }

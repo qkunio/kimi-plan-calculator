@@ -2,8 +2,8 @@ name: Daily Kimi Plan Measure & Feishu Push
 
 on:
   schedule:
-    # 每天北京时间 11:30 (UTC 03:30)
-    - cron: "30 3 * * *"
+    # 每天北京时间 11:23 (UTC 03:23，错开 :00/:30 整半点高峰，预计 11:26~11:35 送达)
+    - cron: "23 3 * * *"
   workflow_dispatch:
     inputs:
       skip_measure:
@@ -36,6 +36,12 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Log trigger time (UTC & Beijing)
+        run: |
+          echo "Event: ${{ github.event_name }} (schedule: ${{ github.event.schedule }})"
+          echo "UTC time: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+          echo "CST time: $(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S CST')"
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5

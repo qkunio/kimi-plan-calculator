@@ -9,7 +9,13 @@ from pathlib import Path
 from kimi_plan_calculator.chart import render_7d_trend_chart
 from kimi_plan_calculator.client import QuotaSnapshot, TokenUsage
 from kimi_plan_calculator.probe import MeasurementRun
-from kimi_plan_calculator.report import compare_entries, render_feishu_post_payload, render_report, should_show_chart
+from kimi_plan_calculator.report import (
+    compare_entries,
+    render_feishu_card_payload,
+    render_feishu_post_payload,
+    render_report,
+    should_show_chart,
+)
 from kimi_plan_calculator.solver import ProbeBlock, solve_unit_prices
 from kimi_plan_calculator.storage import HistoryEntry, load_history, save_measurement
 
@@ -140,13 +146,13 @@ def test_report_day2_verdicts_and_day5_chart() -> None:
     ]
     assert should_show_chart(hist4) is False
     text4 = render_report(hist4, image_key="img_should_not_appear")
-    assert "结论：与昨日相比额度 几乎没有缩水" in text4
+    assert "**结论：与昨日相比额度 几乎没有缩水**（" in text4
     assert "img_should_not_appear" not in text4
 
     hist5 = hist4 + [_entry("2026-12-14", 29.50, 0.145, 255.0)]
     assert should_show_chart(hist5) is True
     text5 = render_report(hist5, image_key="img_v3_test_chart")
-    assert "结论：与昨日相比额度 缩水了" in text5
+    assert "**结论：与昨日相比额度 缩水了**（" in text5
     assert "![7日内趋势图](img_v3_test_chart)" in text5
 
     post1 = render_feishu_post_payload([d1], image_key="img_ignored")
@@ -157,6 +163,26 @@ def test_report_day2_verdicts_and_day5_chart() -> None:
     post5 = render_feishu_post_payload(hist5, image_key="img_v3_test_chart")
     assert any(row[0].get("tag") == "img" and row[0].get("image_key") == "img_v3_test_chart" for row in post5["zh_cn"]["content"])
     assert any("结论：与昨日相比额度 缩水了" in row[0].get("text", "") for row in post5["zh_cn"]["content"])
+
+    # Card JSON 2.0 tests: Day 1 (3 cols, no conclusion, no img), Day 5 (4 cols, red header, bold conclusion only, img)
+    card1 = render_feishu_card_payload([d1], image_key="img_ignored")
+    assert card1["schema"] == "2.0"
+    assert card1["header"]["template"] == "blue"
+    tbl1 = card1["body"]["elements"][0]
+    assert tbl1["tag"] == "table" and len(tbl1["columns"]) == 3 and len(tbl1["rows"]) == 3
+    assert not any(el.get("tag") == "img" for el in card1["body"]["elements"])
+    assert not any("结论：" in el.get("content", "") for el in card1["body"]["elements"] if el.get("tag") == "markdown")
+
+    card5 = render_feishu_card_payload(hist5, image_key="img_v3_test_chart")
+    assert card5["header"]["template"] == "red"
+    tbl5 = card5["body"]["elements"][0]
+    assert len(tbl5["columns"]) == 4
+    concl_els = [el["content"] for el in card5["body"]["elements"] if el.get("tag") == "markdown" and "结论：" in el.get("content", "")]
+    assert len(concl_els) == 1
+    assert concl_els[0].startswith("**结论：与昨日相比额度 缩水了**（")
+    assert concl_els[0].endswith("）")
+    assert not concl_els[0].endswith("）**")
+    assert any(el.get("tag") == "img" and el.get("img_key") == "img_v3_test_chart" for el in card5["body"]["elements"])
 
 
 def test_storage_and_chart_rendering(tmp_path: Path) -> None:

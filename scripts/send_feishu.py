@@ -26,7 +26,12 @@ from typing import Optional
 
 import httpx
 
-from kimi_plan_calculator.report import REPO_URL, render_feishu_post_payload, should_show_chart
+from kimi_plan_calculator.report import (
+    REPO_URL,
+    render_feishu_card_payload,
+    render_feishu_post_payload,
+    should_show_chart,
+)
 from kimi_plan_calculator.storage import load_history
 
 FEISHU_ACCOUNTS = os.getenv("FEISHU_ACCOUNTS_HOST", "https://accounts.feishu.cn").rstrip("/")
@@ -125,6 +130,18 @@ def _refresh_feishu_user_token(
     return str(data["access_token"])
 
 
+def _build_payload(
+    *,
+    msg_format: str,
+    history,
+    repo_url: str,
+    image_key: Optional[str],
+) -> tuple[str, dict]:
+    if msg_format == "post":
+        return "post", render_feishu_post_payload(history, repo_url=repo_url, image_key=image_key)
+    return "interactive", render_feishu_card_payload(history, repo_url=repo_url, image_key=image_key)
+
+
 def _send_via_open_api(
     *,
     mode: str,
@@ -134,6 +151,7 @@ def _send_via_open_api(
     chart_file: Path,
     post_out: Path,
     repo_url: str,
+    msg_format: str = "card",
 ) -> dict:
     auth_headers = {"Authorization": f"Bearer {access_token}"}
 
@@ -155,9 +173,11 @@ def _send_via_open_api(
         image_key = _extract_image_key(up.text)
         print(f"Uploaded trend chart ({mode}): image_key={image_key}")
 
-    post_obj = render_feishu_post_payload(history, repo_url=repo_url, image_key=image_key)
+    msg_type, payload_obj = _build_payload(
+        msg_format=msg_format, history=history, repo_url=repo_url, image_key=image_key
+    )
     post_out.parent.mkdir(parents=True, exist_ok=True)
-    post_out.write_text(json.dumps(post_obj, ensure_ascii=False, indent=2), encoding="utf-8")
+    post_out.write_text(json.dumps(payload_obj, ensure_ascii=False, indent=2), encoding="utf-8")
 
     rid_type = _receive_id_type(target_id)
     msg = httpx.post(
@@ -166,8 +186,8 @@ def _send_via_open_api(
         headers={**auth_headers, "Content-Type": "application/json"},
         json={
             "receive_id": target_id,
-            "msg_type": "post",
-            "content": json.dumps(post_obj, ensure_ascii=False),
+            "msg_type": msg_type,
+            "content": json.dumps(payload_obj, ensure_ascii=False),
         },
         timeout=30.0,
     )
@@ -179,6 +199,7 @@ def _send_via_open_api(
     return {
         "ok": True,
         "mode": mode,
+        "msg_type": msg_type,
         "receive_id_type": rid_type,
         "message_id": (mbody.get("data") or {}).get("message_id"),
     }
@@ -192,6 +213,7 @@ def _send_via_lark_cli(
     chart_file: Path,
     post_out: Path,
     repo_url: str,
+    msg_format: str = "card",
     dry_run: bool,
 ) -> None:
     image_key: Optional[str] = None
@@ -211,9 +233,11 @@ def _send_via_lark_cli(
             image_key = _extract_image_key(upload_out)
             print(f"Uploaded trend chart via lark-cli ({identity}): image_key={image_key}")
 
-    post_obj = render_feishu_post_payload(history, repo_url=repo_url, image_key=image_key)
+    msg_type, payload_obj = _build_payload(
+        msg_format=msg_format, history=history, repo_url=repo_url, image_key=image_key
+    )
     post_out.parent.mkdir(parents=True, exist_ok=True)
-    post_out.write_text(json.dumps(post_obj, ensure_ascii=False), encoding="utf-8")
+    post_out.write_text(json.dumps(payload_obj, ensure_ascii=False), encoding="utf-8")
 
     rel_post = os.path.relpath(post_out.resolve(), Path.cwd().resolve()).replace("\\", "/")
     target_flag = "--user-id" if target_id.startswith("ou_") else "--chat-id"
@@ -221,7 +245,7 @@ def _send_via_lark_cli(
         "im", "+messages-send",
         "--as", identity,
         target_flag, target_id,
-        "--msg-type", "post",
+        "--msg-type", msg_type,
         "--content", f"@{rel_post}",
         "--format", "json",
     ]
@@ -236,10 +260,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Deliver daily report to Feishu DM (ou_xxx) or group (oc_xxx).")
     parser.add_argument("--data-dir", default="data")
     parser.add_argument("--chart-path", default="charts/latest_7d.png")
-    parser.add_argument("--post-out", default="out/post_feishu.json")
+    parser.add_argument("--post-out", default="out/card_feishu.json")
     parser.add_argument("--rotated-token-out", default=None)
     parser.add_argument("--chat-id", default=os.getenv("FEISHU_CHAT_ID", ""))
     parser.add_argument("--identity", default=os.getenv("FEISHU_IDENTITY", "auto"), choices=["auto", "bot", "user"])
+    parser.add_argument("--msg-format", default=os.getenv("FEISHU_MSG_FORMAT", "card"), choices=["card", "post"])
     parser.add_argument("--repo-url", default=os.getenv("REPO_URL", REPO_URL))
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
@@ -261,21 +286,22 @@ def main() -> int:
 
     if args.dry_run and app_id and app_secret:
         image_key = "img_dry_run_placeholder" if (should_show_chart(history) and chart_file.exists()) else None
-        post_obj = render_feishu_post_payload(history, repo_url=args.repo_url, image_key=image_key)
+        msg_type, payload_obj = _build_payload(
+            msg_format=args.msg_format, history=history, repo_url=args.repo_url, image_key=image_key
+        )
         post_out.parent.mkdir(parents=True, exist_ok=True)
-        post_out.write_text(json.dumps(post_obj, ensure_ascii=False, indent=2), encoding="utf-8")
+        post_out.write_text(json.dumps(payload_obj, ensure_ascii=False, indent=2), encoding="utf-8")
         print(json.dumps({
             "ok": True,
             "dry_run": True,
+            "msg_type": msg_type,
             "receive_id_type": _receive_id_type(target_id),
-            "post": post_obj,
+            "payload": payload_obj,
         }, ensure_ascii=False, indent=2))
         return 0
 
     if app_id and app_secret:
         is_dm = target_id.startswith("ou_")
-        # For personal DM, try Bot tenant_access_token first (never expires, triggers real push notification).
-        # Fallback cleanly to User OAuth if bot lacks im:message:send_as_bot.
         if (args.identity == "bot") or (args.identity == "auto" and is_dm):
             try:
                 tat = _get_tenant_access_token(app_id, app_secret)
@@ -287,6 +313,7 @@ def main() -> int:
                     chart_file=chart_file,
                     post_out=post_out,
                     repo_url=args.repo_url,
+                    msg_format=args.msg_format,
                 )
                 print(json.dumps(res, ensure_ascii=False))
                 return 0
@@ -305,6 +332,7 @@ def main() -> int:
                 chart_file=chart_file,
                 post_out=post_out,
                 repo_url=args.repo_url,
+                msg_format=args.msg_format,
             )
             print(json.dumps(res, ensure_ascii=False))
             return 0
@@ -316,6 +344,7 @@ def main() -> int:
         chart_file=chart_file,
         post_out=post_out,
         repo_url=args.repo_url,
+        msg_format=args.msg_format,
         dry_run=args.dry_run,
     )
     return 0
