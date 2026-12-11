@@ -11,6 +11,7 @@ from kimi_plan_calculator.client import QuotaSnapshot, TokenUsage
 from kimi_plan_calculator.probe import MeasurementRun
 from kimi_plan_calculator.report import (
     compare_entries,
+    estimate_quota_valuation,
     render_feishu_card_payload,
     render_feishu_post_payload,
     render_report,
@@ -147,14 +148,20 @@ def test_report_day2_verdicts_and_day5_chart() -> None:
     ]
     assert should_show_chart(hist4) is False
     text4 = render_report(hist4, image_key="img_should_not_appear")
-    assert "**结论：与昨日相比额度 几乎没有缩水**（" in text4
+    assert "**结论：较昨日额度 几乎没有缩水**" in text4
+    assert "（输入95%，输出5%，缓存命中率95%）" in text4
+    assert "¥13.00" not in text4 and "¥68.00" not in text4
     assert "img_should_not_appear" not in text4
 
     hist5 = hist4 + [_entry("2026-12-14", 29.50, 0.145, 255.0)]
     assert should_show_chart(hist5) is True
     text5 = render_report(hist5, image_key="img_v3_test_chart")
-    assert "**结论：与昨日相比额度 缩水了**（" in text5
+    assert "**结论：较昨日额度 缩水了**" in text5
     assert "![7日内趋势图](img_v3_test_chart)" in text5
+
+    val = estimate_quota_valuation(d1)
+    assert 7.5 < val.tokens_5h_m < 8.1
+    assert 39.0 < val.cny_5h < 42.0
 
     post1 = render_feishu_post_payload([d1], image_key="img_ignored")
     assert post1["zh_cn"]["title"] == "【今天KimiCode订阅缩水了吗】"
@@ -163,26 +170,30 @@ def test_report_day2_verdicts_and_day5_chart() -> None:
 
     post5 = render_feishu_post_payload(hist5, image_key="img_v3_test_chart")
     assert any(row[0].get("tag") == "img" and row[0].get("image_key") == "img_v3_test_chart" for row in post5["zh_cn"]["content"])
-    assert any("结论：与昨日相比额度 缩水了" in row[0].get("text", "") for row in post5["zh_cn"]["content"])
+    assert any("结论：较昨日额度 缩水了" in row[0].get("text", "") for row in post5["zh_cn"]["content"])
 
-    # Card JSON 2.0 tests: Day 1 (3 cols, no conclusion, no img), Day 5 (4 cols, red header, bold conclusion only, img)
+    # Card JSON 2.0 tests: Day 1 (no conclusion, no comparison table, no img), Day 5 (3-col red/green table, bold conclusion, img)
     card1 = render_feishu_card_payload([d1], image_key="img_ignored")
     assert card1["schema"] == "2.0"
     assert card1["header"]["template"] == "blue"
-    tbl1 = card1["body"]["elements"][0]
-    assert tbl1["tag"] == "table" and len(tbl1["columns"]) == 3 and len(tbl1["rows"]) == 3
+    assert card1["header"]["subtitle"]["content"] == "Pro199新套餐 · k3.1-pro · 2026-12-10"
+    assert not any(el.get("tag") == "table" for el in card1["body"]["elements"])
     assert not any(el.get("tag") == "img" for el in card1["body"]["elements"])
     assert not any("结论：" in el.get("content", "") for el in card1["body"]["elements"] if el.get("tag") == "markdown")
 
     card5 = render_feishu_card_payload(hist5, image_key="img_v3_test_chart")
     assert card5["header"]["template"] == "red"
-    tbl5 = card5["body"]["elements"][0]
-    assert len(tbl5["columns"]) == 4
+    tbls = [el for el in card5["body"]["elements"] if el.get("tag") == "table"]
+    assert len(tbls) == 1
+    tbl5 = tbls[0]
+    assert [c["display_name"] for c in tbl5["columns"]] == ["场景", "较昨日（5h额度）", "较昨日（月额度）"]
+    assert [r["scene"] for r in tbl5["rows"]] == ["若全为输入", "若全为缓存", "若全为输出"]
+    assert "color='red'" in tbl5["rows"][0]["delta_5h"]
     concl_els = [el["content"] for el in card5["body"]["elements"] if el.get("tag") == "markdown" and "结论：" in el.get("content", "")]
-    assert len(concl_els) == 1
-    assert concl_els[0].startswith("**结论：与昨日相比额度 缩水了**（")
-    assert concl_els[0].endswith("）")
-    assert not concl_els[0].endswith("）**")
+    assert concl_els == ["**结论：较昨日额度 缩水了**"]
+    val_els = [el["content"] for el in card5["body"]["elements"] if el.get("tag") == "markdown" and "按API价为" in el.get("content", "")]
+    assert len(val_els) == 1 and "（下降" in val_els[0] and "（输入95%，输出5%，缓存命中率95%）" in val_els[0]
+    assert "13.00" not in val_els[0] and "68.00" not in val_els[0]
     assert any(el.get("tag") == "img" and el.get("img_key") == "img_v3_test_chart" for el in card5["body"]["elements"])
 
 
