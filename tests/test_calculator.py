@@ -117,7 +117,8 @@ def test_report_day1_hides_conclusion_and_chart() -> None:
     assert should_show_chart(hist) is False
     text = render_report(hist, image_key="img_ignored_on_day1")
     assert "【今天KimiCode订阅缩水了吗】" in text
-    assert "测量（Pro199新套餐" in text
+    assert "Pro199新套餐 · k3.1-pro" in text
+    assert "测量（" not in text
     assert "结论：" not in text
     assert "img_ignored_on_day1" not in text
     assert "https://github.com/qkunio/kimi-plan-calculator" in text

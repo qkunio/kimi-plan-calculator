@@ -127,7 +127,7 @@ def render_report(
     today = history[-1]
     lines: list[str] = [
         "【今天KimiCode订阅缩水了吗】",
-        f"测量（{today.plan_label} · {today.model} · {today.date}）",
+        f"{today.plan_label} · {today.model} · {today.date}",
         f"输入单价：每1M消耗 {_fmt_pct(today.input_5h_pct, 2)}5h额度，{_fmt_pct(today.input_month_pct, 2)}月额度",
         f"缓存单价：每1M消耗 {_fmt_pct(today.cache_5h_pct, 3)}5h额度，{_fmt_pct(today.cache_month_pct, 3)}月额度",
         f"输出单价：每1M消耗 {_fmt_pct(today.output_5h_pct, 2)}5h额度，{_fmt_pct(today.output_month_pct, 2)}月额度",
@@ -168,7 +168,7 @@ def render_feishu_post_payload(
 
     today = history[-1]
     rows: list[list[dict[str, str]]] = [
-        [{"tag": "text", "text": f"测量（{today.plan_label} · {today.model} · {today.date}）"}],
+        [{"tag": "text", "text": f"{today.plan_label} · {today.model} · {today.date}"}],
         [{"tag": "text", "text": f"输入单价：每1M消耗 {_fmt_pct(today.input_5h_pct, 2)}5h额度，{_fmt_pct(today.input_month_pct, 2)}月额度"}],
         [{"tag": "text", "text": f"缓存单价：每1M消耗 {_fmt_pct(today.cache_5h_pct, 3)}5h额度，{_fmt_pct(today.cache_month_pct, 3)}月额度"}],
         [{"tag": "text", "text": f"输出单价：每1M消耗 {_fmt_pct(today.output_5h_pct, 2)}5h额度，{_fmt_pct(today.output_month_pct, 2)}月额度"}],
@@ -364,7 +364,7 @@ def render_feishu_card_payload(
             },
             "subtitle": {
                 "tag": "plain_text",
-                "content": f"测量（{today.plan_label} · {today.model} · {today.date}）",
+                "content": f"{today.plan_label} · {today.model} · {today.date}",
             },
             "template": header_template,
         },
