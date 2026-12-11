@@ -14,14 +14,14 @@ API_PRICE_INPUT_CNY_PER_M = 13.00
 API_PRICE_OUTPUT_CNY_PER_M = 68.00
 API_PRICE_CACHE_READ_CNY_PER_M = 1.30
 
-# Typical coding workload mix (95% input with 95% cache hit rate, 5% output)
-MIX_INPUT_SHARE = 0.95
-MIX_OUTPUT_SHARE = 0.05
-MIX_CACHE_HIT_RATE = 0.95
-MIX_UNCACHED_INPUT_SHARE = MIX_INPUT_SHARE * (1.0 - MIX_CACHE_HIT_RATE)  # 0.0475
-MIX_CACHE_READ_SHARE = MIX_INPUT_SHARE * MIX_CACHE_HIT_RATE              # 0.9025
+# Typical long-context coding workload token mix (sums to 100%):
+# 2.5% uncached input + 0.5% output + 97.0% cache read
+MIX_UNCACHED_INPUT_SHARE = 0.025
+MIX_OUTPUT_SHARE = 0.005
+MIX_CACHE_READ_SHARE = 0.970
+MIX_CAPTION = "（输入2.5%，输出0.5%，缓存命中率97%）"
 
-# Blended API price per 1M total tokens under the coding mix (~5.19075 CNY / MTok)
+# Blended API price per 1M total tokens under the coding mix (1.926 CNY / MTok)
 BLENDED_API_PRICE_CNY_PER_M = (
     MIX_UNCACHED_INPUT_SHARE * API_PRICE_INPUT_CNY_PER_M
     + MIX_CACHE_READ_SHARE * API_PRICE_CACHE_READ_CNY_PER_M
@@ -97,7 +97,7 @@ def compute_full_quota_capacities(entry: HistoryEntry) -> FullQuotaCapacities:
 
 def estimate_quota_valuation(entry: HistoryEntry) -> QuotaValuation:
     """Convert unit quota consumption rates into full-quota equivalent Tokens & API CNY value
-    under the typical coding mix (95% input with 95% cache hit, 5% output)."""
+    under the typical coding mix (2.5% uncached input, 0.5% output, 97% cache read)."""
     q_5h_pct_per_m = (
         MIX_UNCACHED_INPUT_SHARE * entry.input_5h_pct
         + MIX_CACHE_READ_SHARE * entry.cache_5h_pct
@@ -319,7 +319,7 @@ def render_report(
             f"月额度对应 {_fmt_tokens_line(val.tokens_month_m)}",
             f"按API价为 {val.cny_month:.2f}元{_fmt_cny_delta(cmp.cny_month_delta if cmp else None)}",
         ])
-    lines.append("（输入95%，输出5%，缓存命中率95%）")
+    lines.append(MIX_CAPTION)
 
     lines.extend([
         "",
@@ -367,7 +367,7 @@ def render_feishu_post_payload(
     if val.tokens_month_m is not None and val.cny_month is not None:
         rows.append([{"tag": "text", "text": f"月额度对应 {_fmt_tokens_line(val.tokens_month_m)}"}])
         rows.append([{"tag": "text", "text": f"按API价为 {val.cny_month:.2f}元{_fmt_cny_delta(cmp.cny_month_delta if cmp else None)}"}])
-    rows.append([{"tag": "text", "text": "（输入95%，输出5%，缓存命中率95%）"}])
+    rows.append([{"tag": "text", "text": MIX_CAPTION}])
 
     if should_show_chart(history) and image_key:
         rows.append([{"tag": "img", "image_key": image_key}])
@@ -445,7 +445,7 @@ def render_feishu_card_payload(
             f"月额度对应 **{_fmt_tokens_line(val.tokens_month_m)}**",
             f"按API价为 **{val.cny_month:.2f}元**{_fmt_cny_delta(cmp.cny_month_delta if cmp else None)}",
         ])
-    val_lines.append("<font color='grey'>（输入95%，输出5%，缓存命中率95%）</font>")
+    val_lines.append(f"<font color='grey'>{MIX_CAPTION}</font>")
     elements.append({
         "tag": "markdown",
         "content": "\n".join(val_lines),

@@ -149,7 +149,7 @@ def test_report_day2_verdicts_and_day5_chart() -> None:
     assert should_show_chart(hist4) is False
     text4 = render_report(hist4, image_key="img_should_not_appear")
     assert "**结论：较昨日额度 几乎没有缩水**" in text4
-    assert "（输入95%，输出5%，缓存命中率95%）" in text4
+    assert "（输入2.5%，输出0.5%，缓存命中率97%）" in text4
     assert "¥13.00" not in text4 and "¥68.00" not in text4
     assert "img_should_not_appear" not in text4
 
@@ -160,8 +160,8 @@ def test_report_day2_verdicts_and_day5_chart() -> None:
     assert "![7日内趋势图](img_v3_test_chart)" in text5
 
     val = estimate_quota_valuation(d1)
-    assert 7.5 < val.tokens_5h_m < 8.1
-    assert 39.0 < val.cny_5h < 42.0
+    assert 48.0 < val.tokens_5h_m < 54.0
+    assert 92.0 < val.cny_5h < 105.0
 
     post1 = render_feishu_post_payload([d1], image_key="img_ignored")
     assert post1["zh_cn"]["title"] == "【今天KimiCode订阅缩水了吗】"
@@ -197,7 +197,7 @@ def test_report_day2_verdicts_and_day5_chart() -> None:
     assert concl_els == ["**结论：较昨日额度 缩水了**"]
     val_els = [el["content"] for el in card5["body"]["elements"] if el.get("tag") == "markdown" and "按API价为" in el.get("content", "")]
     assert len(val_els) == 1 and "5h额度对应" in val_els[0] and "\n按API价为" in val_els[0]
-    assert "（下降" in val_els[0] and "（输入95%，输出5%，缓存命中率95%）" in val_els[0]
+    assert "（下降" in val_els[0] and "（输入2.5%，输出0.5%，缓存命中率97%）" in val_els[0]
     assert "13.00" not in val_els[0] and "68.00" not in val_els[0]
     assert any(el.get("tag") == "img" and el.get("img_key") == "img_v3_test_chart" for el in card5["body"]["elements"])
 
