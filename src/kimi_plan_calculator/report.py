@@ -1,4 +1,4 @@
-"""Daily report & Feishu Card JSON 2.0 generator with API-value estimation."""
+"""Daily report & Feishu Card JSON 2.0 generator with API-value & full-quota token table."""
 
 from __future__ import annotations
 
@@ -46,17 +46,53 @@ class QuotaValuation:
 
 
 @dataclass(frozen=True)
+class FullQuotaCapacities:
+    """Full-quota token capacities (in MTok) if 100% of quota were spent on one token type."""
+    input_5h_m: float
+    cache_5h_m: float
+    output_5h_m: float
+    input_month_m: Optional[float]
+    cache_month_m: Optional[float]
+    output_month_m: Optional[float]
+
+
+@dataclass(frozen=True)
 class ComparisonSummary:
     verdict: str  # "缩水了" | "增加了" | "几乎没有缩水" | "几乎没有膨胀"
+    # Unit price changes (+ = cost rose / quota shrank)
     input_5h_change_pct: float
     cache_5h_change_pct: float
     output_5h_change_pct: float
     input_month_change_pct: Optional[float]
     cache_month_change_pct: Optional[float]
     output_month_change_pct: Optional[float]
+    # Full-quota Token capacity changes (+ = MORE tokens / quota expanded)
+    input_5h_cap_change_pct: float
+    cache_5h_cap_change_pct: float
+    output_5h_cap_change_pct: float
+    input_month_cap_change_pct: Optional[float]
+    cache_month_cap_change_pct: Optional[float]
+    output_month_cap_change_pct: Optional[float]
     cny_5h_delta: float
     cny_month_delta: Optional[float]
     detail_text: str
+
+
+def _capacity_m(unit_pct_per_m: Optional[float]) -> Optional[float]:
+    if unit_pct_per_m is None or unit_pct_per_m <= 0:
+        return None
+    return 100.0 / unit_pct_per_m
+
+
+def compute_full_quota_capacities(entry: HistoryEntry) -> FullQuotaCapacities:
+    return FullQuotaCapacities(
+        input_5h_m=_capacity_m(entry.input_5h_pct) or 0.0,
+        cache_5h_m=_capacity_m(entry.cache_5h_pct) or 0.0,
+        output_5h_m=_capacity_m(entry.output_5h_pct) or 0.0,
+        input_month_m=_capacity_m(entry.input_month_pct),
+        cache_month_m=_capacity_m(entry.cache_month_pct),
+        output_month_m=_capacity_m(entry.output_month_pct),
+    )
 
 
 def estimate_quota_valuation(entry: HistoryEntry) -> QuotaValuation:
@@ -100,12 +136,6 @@ def _rel_change_pct(current: Optional[float], previous: Optional[float]) -> Opti
     return (current - previous) / previous * 100.0
 
 
-def _fmt_pct(value: Optional[float], decimals: int = 2) -> str:
-    if value is None:
-        return "N/A"
-    return f"{value:.{decimals}f}%"
-
-
 def _fmt_delta_phrase(label: str, change_pct: float) -> str:
     if change_pct >= 0:
         return f"{label}增加{change_pct:.2f}%"
@@ -120,21 +150,43 @@ def _fmt_cny_delta(delta: Optional[float]) -> str:
     return f"（下降{abs(delta):.2f}元）"
 
 
-def _fmt_colored_change(change_pct: Optional[float]) -> str:
-    """单价涨(+)红色，单价跌(-)绿色。"""
-    if change_pct is None:
-        return "<font color='grey'>—</font>"
-    if abs(change_pct) < 0.005:
-        return "<font color='grey'>0.00%</font>"
-    if change_pct > 0:
-        return f"<font color='red'>+{change_pct:.2f}%</font>"
-    return f"<font color='green'>{change_pct:.2f}%</font>"
+def _fmt_tokens_compact(tokens_m: Optional[float]) -> str:
+    """Format token count (in MTok) compactly with K / M / B unit."""
+    if tokens_m is None or tokens_m <= 0:
+        return "—"
+    if tokens_m >= 1000.0:
+        return f"{tokens_m / 1000.0:.2f}B"
+    if tokens_m >= 100.0:
+        return f"{tokens_m:.1f}M"
+    if tokens_m >= 1.0:
+        return f"{tokens_m:.2f}M"
+    return f"{tokens_m * 1000.0:.0f}K"
 
 
-def _fmt_tokens_m(tokens_m: Optional[float]) -> str:
+def _fmt_tokens_line(tokens_m: Optional[float]) -> str:
     if tokens_m is None:
         return "N/A"
     return f"{tokens_m:.2f}M Token"
+
+
+def _fmt_cap_cell_lark_md(tokens_m: Optional[float], cap_change_pct: Optional[float]) -> str:
+    """Format table cell as `3.72M（-0.06%）` with red for + (涨) and green for - (跌)."""
+    base = _fmt_tokens_compact(tokens_m)
+    if base == "—" or cap_change_pct is None:
+        return base
+    if abs(cap_change_pct) < 0.005:
+        return f"{base}（<font color='grey'>0.00%</font>）"
+    if cap_change_pct > 0:
+        return f"{base}（<font color='red'>+{cap_change_pct:.2f}%</font>）"
+    return f"{base}（<font color='green'>{cap_change_pct:.2f}%</font>）"
+
+
+def _fmt_cap_cell_plain(tokens_m: Optional[float], cap_change_pct: Optional[float]) -> str:
+    base = _fmt_tokens_compact(tokens_m)
+    if base == "—" or cap_change_pct is None:
+        return base
+    sign = "+" if cap_change_pct > 0 else ""
+    return f"{base}（{sign}{cap_change_pct:.2f}%）"
 
 
 def _fmt_cst_display(measured_at_cst: str) -> str:
@@ -145,12 +197,7 @@ def _fmt_cst_display(measured_at_cst: str) -> str:
 
 
 def compare_entries(today: HistoryEntry, yesterday: HistoryEntry) -> ComparisonSummary:
-    """Compare today's unit quota costs and API valuations against yesterday's.
-
-    Direction:
-      - Higher quota cost per 1M tokens (+%) => SAME tokens consume MORE quota => 额度缩水了.
-      - Lower quota cost per 1M tokens (-%)  => SAME tokens consume LESS quota => 额度增加了.
-    """
+    """Compare today's unit quota costs, full-quota token capacities, and API values against yesterday."""
     d_in_5h = _rel_change_pct(today.input_5h_pct, yesterday.input_5h_pct) or 0.0
     d_cache_5h = _rel_change_pct(today.cache_5h_pct, yesterday.cache_5h_pct) or 0.0
     d_out_5h = _rel_change_pct(today.output_5h_pct, yesterday.output_5h_pct) or 0.0
@@ -158,6 +205,17 @@ def compare_entries(today: HistoryEntry, yesterday: HistoryEntry) -> ComparisonS
     d_in_mt = _rel_change_pct(today.input_month_pct, yesterday.input_month_pct)
     d_cache_mt = _rel_change_pct(today.cache_month_pct, yesterday.cache_month_pct)
     d_out_mt = _rel_change_pct(today.output_month_pct, yesterday.output_month_pct)
+
+    cap_today = compute_full_quota_capacities(today)
+    cap_prev = compute_full_quota_capacities(yesterday)
+
+    cap_in_5h = _rel_change_pct(cap_today.input_5h_m, cap_prev.input_5h_m) or 0.0
+    cap_cache_5h = _rel_change_pct(cap_today.cache_5h_m, cap_prev.cache_5h_m) or 0.0
+    cap_out_5h = _rel_change_pct(cap_today.output_5h_m, cap_prev.output_5h_m) or 0.0
+
+    cap_in_mt = _rel_change_pct(cap_today.input_month_m, cap_prev.input_month_m)
+    cap_cache_mt = _rel_change_pct(cap_today.cache_month_m, cap_prev.cache_month_m)
+    cap_out_mt = _rel_change_pct(cap_today.output_month_m, cap_prev.output_month_m)
 
     val_today = estimate_quota_valuation(today)
     val_prev = estimate_quota_valuation(yesterday)
@@ -210,6 +268,12 @@ def compare_entries(today: HistoryEntry, yesterday: HistoryEntry) -> ComparisonS
         input_month_change_pct=d_in_mt,
         cache_month_change_pct=d_cache_mt,
         output_month_change_pct=d_out_mt,
+        input_5h_cap_change_pct=cap_in_5h,
+        cache_5h_cap_change_pct=cap_cache_5h,
+        output_5h_cap_change_pct=cap_out_5h,
+        input_month_cap_change_pct=cap_in_mt,
+        cache_month_cap_change_pct=cap_cache_mt,
+        output_month_cap_change_pct=cap_out_mt,
         cny_5h_delta=cny_5h_delta,
         cny_month_delta=cny_month_delta,
         detail_text="，".join(parts),
@@ -227,12 +291,13 @@ def render_report(
     repo_url: str = REPO_URL,
     image_key: Optional[str] = None,
 ) -> str:
-    """Render plain Markdown summary matching the new card layout."""
+    """Render plain Markdown summary matching the card layout."""
     if not history:
         raise ValueError("Cannot render report with empty history")
 
     today = history[-1]
     val = estimate_quota_valuation(today)
+    cap = compute_full_quota_capacities(today)
     cmp: Optional[ComparisonSummary] = compare_entries(today, history[-2]) if len(history) >= 2 else None
 
     lines: list[str] = [
@@ -243,32 +308,27 @@ def render_report(
     if cmp is not None:
         lines.append(f"**结论：较昨日额度 {cmp.verdict}**")
 
-    lines.append("")
-    lines.append(
-        f"5h额度对应 {_fmt_tokens_m(val.tokens_5h_m)}，按API价为 {val.cny_5h:.2f}元"
-        f"{_fmt_cny_delta(cmp.cny_5h_delta if cmp else None)}"
-    )
+    lines.extend([
+        "",
+        f"5h额度对应 {_fmt_tokens_line(val.tokens_5h_m)}",
+        f"按API价为 {val.cny_5h:.2f}元{_fmt_cny_delta(cmp.cny_5h_delta if cmp else None)}",
+    ])
     if val.tokens_month_m is not None and val.cny_month is not None:
-        lines.append(
-            f"月额度对应 {_fmt_tokens_m(val.tokens_month_m)}，按API价为 {val.cny_month:.2f}元"
-            f"{_fmt_cny_delta(cmp.cny_month_delta if cmp else None)}"
-        )
-    lines.append("（输入95%，输出5%，缓存命中率95%）")
-
-    if cmp is not None:
-        def _plain_pct(v: Optional[float]) -> str:
-            if v is None:
-                return "—"
-            return f"{'+' if v > 0 else ''}{v:.2f}%"
-
         lines.extend([
             "",
-            "| 场景 | 较昨日（5h额度） | 较昨日（月额度） |",
-            "| :--- | ---: | ---: |",
-            f"| 若全为输入 | {_plain_pct(cmp.input_5h_change_pct)} | {_plain_pct(cmp.input_month_change_pct)} |",
-            f"| 若全为缓存 | {_plain_pct(cmp.cache_5h_change_pct)} | {_plain_pct(cmp.cache_month_change_pct)} |",
-            f"| 若全为输出 | {_plain_pct(cmp.output_5h_change_pct)} | {_plain_pct(cmp.output_month_change_pct)} |",
+            f"月额度对应 {_fmt_tokens_line(val.tokens_month_m)}",
+            f"按API价为 {val.cny_month:.2f}元{_fmt_cny_delta(cmp.cny_month_delta if cmp else None)}",
         ])
+    lines.append("（输入95%，输出5%，缓存命中率95%）")
+
+    lines.extend([
+        "",
+        "| 场景 | 5h满额Token | 月满额Token |",
+        "| :--- | ---: | ---: |",
+        f"| 若全为输入 | {_fmt_cap_cell_plain(cap.input_5h_m, cmp.input_5h_cap_change_pct if cmp else None)} | {_fmt_cap_cell_plain(cap.input_month_m, cmp.input_month_cap_change_pct if cmp else None)} |",
+        f"| 若全为缓存 | {_fmt_cap_cell_plain(cap.cache_5h_m, cmp.cache_5h_cap_change_pct if cmp else None)} | {_fmt_cap_cell_plain(cap.cache_month_m, cmp.cache_month_cap_change_pct if cmp else None)} |",
+        f"| 若全为输出 | {_fmt_cap_cell_plain(cap.output_5h_m, cmp.output_5h_cap_change_pct if cmp else None)} | {_fmt_cap_cell_plain(cap.output_month_m, cmp.output_month_cap_change_pct if cmp else None)} |",
+    ])
 
     if not today.is_clean:
         lines.append("⚠️ 注：本次测量检测到窗口重置或并发用量波动，结果可能含额外误差，详见仓库当日原始记录。")
@@ -302,21 +362,11 @@ def render_feishu_post_payload(
     if cmp is not None:
         rows.append([{"tag": "text", "text": f"结论：较昨日额度 {cmp.verdict}"}])
 
-    rows.append([{
-        "tag": "text",
-        "text": (
-            f"5h额度对应 {_fmt_tokens_m(val.tokens_5h_m)}，按API价为 {val.cny_5h:.2f}元"
-            f"{_fmt_cny_delta(cmp.cny_5h_delta if cmp else None)}"
-        ),
-    }])
+    rows.append([{"tag": "text", "text": f"5h额度对应 {_fmt_tokens_line(val.tokens_5h_m)}"}])
+    rows.append([{"tag": "text", "text": f"按API价为 {val.cny_5h:.2f}元{_fmt_cny_delta(cmp.cny_5h_delta if cmp else None)}"}])
     if val.tokens_month_m is not None and val.cny_month is not None:
-        rows.append([{
-            "tag": "text",
-            "text": (
-                f"月额度对应 {_fmt_tokens_m(val.tokens_month_m)}，按API价为 {val.cny_month:.2f}元"
-                f"{_fmt_cny_delta(cmp.cny_month_delta if cmp else None)}"
-            ),
-        }])
+        rows.append([{"tag": "text", "text": f"月额度对应 {_fmt_tokens_line(val.tokens_month_m)}"}])
+        rows.append([{"tag": "text", "text": f"按API价为 {val.cny_month:.2f}元{_fmt_cny_delta(cmp.cny_month_delta if cmp else None)}"}])
     rows.append([{"tag": "text", "text": "（输入95%，输出5%，缓存命中率95%）"}])
 
     if should_show_chart(history) and image_key:
@@ -347,11 +397,14 @@ def render_feishu_card_payload(
     Layout:
       Header: 今天KimiCode订阅缩水了吗 | Pro199新套餐 · k3.1-pro · YYYY-MM-DD
       1. **结论：较昨日额度 {verdict}**  (bold; hidden on Day 1)
-      2. 5h / 月额度对应 Token 数与按 API 价折算金额（上涨/下降xxx元）
+      2. 5h额度对应 xxx
+         按API价为 xxx元（上涨/下降xxx元）
+         月额度对应 xxx
+         按API价为 xxx元（上涨/下降xxx元）
          （输入95%，输出5%，缓存命中率95%）
-      3. Compact 3-column native table (Day 2+):
-         场景 | 较昨日（5h额度） | 较昨日（月额度）
-         若全为输入 / 若全为缓存 / 若全为输出 （单价涨=+红，跌=-绿）
+      3. Compact 3-column full-quota Token table:
+         场景 | 5h满额Token | 月满额Token
+         若全为输入 / 若全为缓存 / 若全为输出 （Day 2+ 括号附 ±x.xx%，涨红跌绿）
       4. 7-day trend chart img (Day 5+)
       5. Footer with repo link & UTC+8 timestamp
     """
@@ -360,6 +413,7 @@ def render_feishu_card_payload(
 
     today = history[-1]
     val = estimate_quota_valuation(today)
+    cap = compute_full_quota_capacities(today)
     cmp: Optional[ComparisonSummary] = compare_entries(today, history[-2]) if len(history) >= 2 else None
 
     if cmp is None:
@@ -380,72 +434,70 @@ def render_feishu_card_payload(
             "content": f"**结论：较昨日额度 {cmp.verdict}**",
         })
 
-    # 2. Equivalent Token & API CNY valuation (parentheses NOT bold)
+    # 2. Multi-line 5h & Monthly Token + API CNY valuation (parentheses NOT bold)
     val_lines = [
-        (
-            f"5h额度对应 **{_fmt_tokens_m(val.tokens_5h_m)}**，按API价为 **{val.cny_5h:.2f}元**"
-            f"{_fmt_cny_delta(cmp.cny_5h_delta if cmp else None)}"
-        )
+        f"5h额度对应 **{_fmt_tokens_line(val.tokens_5h_m)}**",
+        f"按API价为 **{val.cny_5h:.2f}元**{_fmt_cny_delta(cmp.cny_5h_delta if cmp else None)}",
     ]
     if val.tokens_month_m is not None and val.cny_month is not None:
-        val_lines.append(
-            f"月额度对应 **{_fmt_tokens_m(val.tokens_month_m)}**，按API价为 **{val.cny_month:.2f}元**"
-            f"{_fmt_cny_delta(cmp.cny_month_delta if cmp else None)}"
-        )
+        val_lines.extend([
+            "",
+            f"月额度对应 **{_fmt_tokens_line(val.tokens_month_m)}**",
+            f"按API价为 **{val.cny_month:.2f}元**{_fmt_cny_delta(cmp.cny_month_delta if cmp else None)}",
+        ])
     val_lines.append("<font color='grey'>（输入95%，输出5%，缓存命中率95%）</font>")
     elements.append({
         "tag": "markdown",
         "content": "\n".join(val_lines),
     })
 
-    # 3. Compact 3-column comparison table (Day 2+)
-    if cmp is not None:
-        elements.append({
-            "tag": "table",
-            "page_size": 5,
-            "row_height": "low",
-            "header_style": {
-                "text_align": "left",
-                "text_size": "normal",
-                "background_style": "grey",
-                "bold": True,
-                "lines": 1,
+    # 3. Compact 3-column full-quota Token table (Day 2+ appends colored ±% in parentheses)
+    elements.append({
+        "tag": "table",
+        "page_size": 5,
+        "row_height": "low",
+        "header_style": {
+            "text_align": "left",
+            "text_size": "normal",
+            "background_style": "grey",
+            "bold": True,
+            "lines": 1,
+        },
+        "columns": [
+            {"name": "scene", "display_name": "场景", "data_type": "text", "width": "auto"},
+            {
+                "name": "cap_5h",
+                "display_name": "5h满额Token",
+                "data_type": "lark_md",
+                "width": "auto",
+                "horizontal_align": "right",
             },
-            "columns": [
-                {"name": "scene", "display_name": "场景", "data_type": "text", "width": "auto"},
-                {
-                    "name": "delta_5h",
-                    "display_name": "较昨日（5h额度）",
-                    "data_type": "lark_md",
-                    "width": "auto",
-                    "horizontal_align": "right",
-                },
-                {
-                    "name": "delta_month",
-                    "display_name": "较昨日（月额度）",
-                    "data_type": "lark_md",
-                    "width": "auto",
-                    "horizontal_align": "right",
-                },
-            ],
-            "rows": [
-                {
-                    "scene": "若全为输入",
-                    "delta_5h": _fmt_colored_change(cmp.input_5h_change_pct),
-                    "delta_month": _fmt_colored_change(cmp.input_month_change_pct),
-                },
-                {
-                    "scene": "若全为缓存",
-                    "delta_5h": _fmt_colored_change(cmp.cache_5h_change_pct),
-                    "delta_month": _fmt_colored_change(cmp.cache_month_change_pct),
-                },
-                {
-                    "scene": "若全为输出",
-                    "delta_5h": _fmt_colored_change(cmp.output_5h_change_pct),
-                    "delta_month": _fmt_colored_change(cmp.output_month_change_pct),
-                },
-            ],
-        })
+            {
+                "name": "cap_month",
+                "display_name": "月满额Token",
+                "data_type": "lark_md",
+                "width": "auto",
+                "horizontal_align": "right",
+            },
+        ],
+        "rows": [
+            {
+                "scene": "若全为输入",
+                "cap_5h": _fmt_cap_cell_lark_md(cap.input_5h_m, cmp.input_5h_cap_change_pct if cmp else None),
+                "cap_month": _fmt_cap_cell_lark_md(cap.input_month_m, cmp.input_month_cap_change_pct if cmp else None),
+            },
+            {
+                "scene": "若全为缓存",
+                "cap_5h": _fmt_cap_cell_lark_md(cap.cache_5h_m, cmp.cache_5h_cap_change_pct if cmp else None),
+                "cap_month": _fmt_cap_cell_lark_md(cap.cache_month_m, cmp.cache_month_cap_change_pct if cmp else None),
+            },
+            {
+                "scene": "若全为输出",
+                "cap_5h": _fmt_cap_cell_lark_md(cap.output_5h_m, cmp.output_5h_cap_change_pct if cmp else None),
+                "cap_month": _fmt_cap_cell_lark_md(cap.output_month_m, cmp.output_month_cap_change_pct if cmp else None),
+            },
+        ],
+    })
 
     if not today.is_clean:
         elements.append({

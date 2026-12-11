@@ -172,12 +172,15 @@ def test_report_day2_verdicts_and_day5_chart() -> None:
     assert any(row[0].get("tag") == "img" and row[0].get("image_key") == "img_v3_test_chart" for row in post5["zh_cn"]["content"])
     assert any("结论：较昨日额度 缩水了" in row[0].get("text", "") for row in post5["zh_cn"]["content"])
 
-    # Card JSON 2.0 tests: Day 1 (no conclusion, no comparison table, no img), Day 5 (3-col red/green table, bold conclusion, img)
+    # Card JSON 2.0 tests: Day 1 (table shows full-quota tokens without delta), Day 5 (table shows full-quota tokens with colored ±%)
     card1 = render_feishu_card_payload([d1], image_key="img_ignored")
     assert card1["schema"] == "2.0"
     assert card1["header"]["template"] == "blue"
     assert card1["header"]["subtitle"]["content"] == "Pro199新套餐 · k3.1-pro · 2026-12-10"
-    assert not any(el.get("tag") == "table" for el in card1["body"]["elements"])
+    tbls1 = [el for el in card1["body"]["elements"] if el.get("tag") == "table"]
+    assert len(tbls1) == 1
+    assert [c["display_name"] for c in tbls1[0]["columns"]] == ["场景", "5h满额Token", "月满额Token"]
+    assert "（" not in tbls1[0]["rows"][0]["cap_5h"]
     assert not any(el.get("tag") == "img" for el in card1["body"]["elements"])
     assert not any("结论：" in el.get("content", "") for el in card1["body"]["elements"] if el.get("tag") == "markdown")
 
@@ -186,13 +189,15 @@ def test_report_day2_verdicts_and_day5_chart() -> None:
     tbls = [el for el in card5["body"]["elements"] if el.get("tag") == "table"]
     assert len(tbls) == 1
     tbl5 = tbls[0]
-    assert [c["display_name"] for c in tbl5["columns"]] == ["场景", "较昨日（5h额度）", "较昨日（月额度）"]
+    assert [c["display_name"] for c in tbl5["columns"]] == ["场景", "5h满额Token", "月满额Token"]
     assert [r["scene"] for r in tbl5["rows"]] == ["若全为输入", "若全为缓存", "若全为输出"]
-    assert "color='red'" in tbl5["rows"][0]["delta_5h"]
+    # On hist5, unit price increased -> full-quota Token capacity DROPPED -> green negative delta
+    assert "color='green'" in tbl5["rows"][0]["cap_5h"]
     concl_els = [el["content"] for el in card5["body"]["elements"] if el.get("tag") == "markdown" and "结论：" in el.get("content", "")]
     assert concl_els == ["**结论：较昨日额度 缩水了**"]
     val_els = [el["content"] for el in card5["body"]["elements"] if el.get("tag") == "markdown" and "按API价为" in el.get("content", "")]
-    assert len(val_els) == 1 and "（下降" in val_els[0] and "（输入95%，输出5%，缓存命中率95%）" in val_els[0]
+    assert len(val_els) == 1 and "5h额度对应" in val_els[0] and "\n按API价为" in val_els[0]
+    assert "（下降" in val_els[0] and "（输入95%，输出5%，缓存命中率95%）" in val_els[0]
     assert "13.00" not in val_els[0] and "68.00" not in val_els[0]
     assert any(el.get("tag") == "img" and el.get("img_key") == "img_v3_test_chart" for el in card5["body"]["elements"])
 
