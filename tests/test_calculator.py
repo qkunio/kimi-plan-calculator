@@ -13,6 +13,7 @@ from kimi_plan_calculator.probe import MeasurementRun
 from kimi_plan_calculator.report import (
     compare_entries,
     estimate_quota_valuation,
+    render_combined_card,
     render_feishu_card_payload,
     render_feishu_post_payload,
     render_report,
@@ -227,6 +228,15 @@ def test_storage_and_chart_rendering(tmp_path: Path) -> None:
     for render in (render_report, render_feishu_post_payload, render_feishu_card_payload):
         result = str(render(days))
         assert "k3.2-flash" in result and "月额度对应" in result and "按API价" not in result
+
+    combined = render_combined_card([(history, None), (flash_history, None)])
+    assert "k3.1-pro / k3.2-flash" in combined["header"]["subtitle"]["content"]
+    elements = combined["body"]["elements"]
+    tables = [item for item in elements if item["tag"] == "table"]
+    assert len(tables) == 1 and len(tables[0]["rows"]) == 6
+    assert str(elements).count("5h额度对应") == 2
+    assert str(elements).count("月额度对应") == 2
+    assert str(elements).count("按API价为") == 2
 
     # Verify 7-day chart renders cleanly to PNG
     hist6 = [

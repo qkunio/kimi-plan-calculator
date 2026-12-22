@@ -410,7 +410,7 @@ def render_feishu_card_payload(
          按API价为 xxx元（上涨/下降xxx元）
          月额度对应 xxx
          按API价为 xxx元（上涨/下降xxx元）
-         （输入95%，输出5%，缓存命中率95%）
+         （输入2.5%，输出0.5%，缓存命中率97%）
       3. Compact 3-column full-quota Token table:
          场景 | 5h满额Token | 月满额Token
          若全为输入 / 若全为缓存 / 若全为输出 （Day 2+ 括号附 ±x.xx%，涨红跌绿）
@@ -557,3 +557,46 @@ def render_feishu_card_payload(
             "elements": elements,
         },
     }
+
+
+def render_combined_card(
+    reports: list[tuple[list[HistoryEntry], Optional[str]]], *, repo_url: str = REPO_URL
+) -> dict:
+    """One card with independent model comparisons and a shared capacity table."""
+    sections = []
+    charts = []
+    table = None
+    for history, image_key in reports:
+        today = history[-1]
+        card = render_feishu_card_payload(history, repo_url=repo_url, image_key=image_key)
+        sections.append({"tag": "markdown", "content": (
+            f"**{today.model}**　<font color='grey'>{_fmt_cst_display(today.measured_at_cst)}</font>"
+        )})
+        for element in card["body"]["elements"]:
+            if element["tag"] == "hr":
+                break  # Replace per-model footers with one shared link.
+            if element["tag"] == "table":
+                if table is None:
+                    table = {**element, "page_size": 10, "rows": []}
+                    table["columns"][0]["display_name"] = "模型 / 场景"
+                for row in element["rows"]:
+                    scenario = row["scene"].removeprefix("若全为")
+                    table["rows"].append({**row, "scene": f"{today.model} · {scenario}"})
+            elif element["tag"] == "img":
+                charts.append(element)
+            else:
+                sections.append(element)
+        sections.append({"tag": "hr"})
+    if table is None:
+        raise ValueError("No model reports to combine")
+    first = reports[0][0][-1]
+    card["header"]["title"]["content"] = "Kimi Code 额度日报"
+    card["header"]["subtitle"]["content"] = f"{first.plan_label} · " + " / ".join(
+        history[-1].model for history, _ in reports
+    )
+    card["header"]["template"] = "blue"
+    card["body"]["elements"] = [
+        *sections, table, *charts,
+        {"tag": "markdown", "content": f"[测算方法与原始数据]({repo_url})"},
+    ]
+    return card

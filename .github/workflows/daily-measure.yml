@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       model_scope:
-        description: "测算和推送范围"
+        description: "测算范围（推送始终合并双模型）"
         type: choice
         options: [both, primary, flash]
         default: both

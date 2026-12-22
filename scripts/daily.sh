@@ -7,6 +7,17 @@ case "${MODEL_SCOPE:-both}" in
   primary|flash) targets=("$MODEL_SCOPE") ;;
   *) exit 2 ;;
 esac
+if [[ $1 == send ]]; then
+  if [[ ${SKIP_MEASURE:-false} != true ]]; then
+    for target in "${targets[@]}"; do
+      [[ -f out/$target.ready ]] || exit 1
+    done
+  fi
+  exec python scripts/send_feishu.py --include-flash \
+    --rotated-token-out out/rotated_feishu_refresh_token.txt \
+    --identity "${FEISHU_IDENTITY:-auto}" "${@:2}"
+fi
+[[ $1 == measure ]] || exit 2
 failed=0
 for target in "${targets[@]}"; do
   model=${KIMI_MODEL:-k3.1-pro}
@@ -17,32 +28,15 @@ for target in "${targets[@]}"; do
     data=data/k3.2-flash
     chart=charts/k3.2-flash_7d.png
   fi
-  case "$1" in
-    measure)
-      token_file=out/rotated_kimi_refresh_token.txt
-      if [[ -s $token_file ]]; then
-        export KIMI_REFRESH_TOKEN="$(<"$token_file")"
-      fi
-      if kimi-plan-calculator measure --model "$model" --data-dir "$data" --chart-out "$chart" \
-          --report-out "out/$target.md" --meta-out "out/$target.json" --rotated-token-out "$token_file"; then
-        touch "out/$target.ready"
-      else
-        failed=1
-      fi
-      ;;
-    send)
-      if [[ ${SKIP_MEASURE:-false} != true && ! -f out/$target.ready ]]; then
-        continue
-      fi
-      token_file=out/rotated_feishu_refresh_token.txt
-      if [[ -s $token_file ]]; then
-        export FEISHU_USER_REFRESH_TOKEN="$(<"$token_file")"
-      fi
-      python scripts/send_feishu.py --data-dir "$data" --chart-path "$chart" \
-        --post-out "out/$target-card.json" --rotated-token-out "$token_file" \
-        --identity "${FEISHU_IDENTITY:-auto}" "${@:2}" || failed=1
-      ;;
-    *) exit 2 ;;
-  esac
+  token_file=out/rotated_kimi_refresh_token.txt
+  if [[ -s $token_file ]]; then
+    export KIMI_REFRESH_TOKEN="$(<"$token_file")"
+  fi
+  if kimi-plan-calculator measure --model "$model" --data-dir "$data" --chart-out "$chart" \
+      --report-out "out/$target.md" --meta-out "out/$target.json" --rotated-token-out "$token_file"; then
+    touch "out/$target.ready"
+  else
+    failed=1
+  fi
 done
 exit "$failed"

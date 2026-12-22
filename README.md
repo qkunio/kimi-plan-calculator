@@ -107,6 +107,6 @@ kimi-plan-calculator render --data-dir data --chart-out charts/latest_7d.png --r
 
 ### K3.2 Flash 监控
 
-每天串行测量主模型和 Flash，各生成一张卡片。Flash 额外消耗订阅额度，实耗取决于模型。Flash 的历史和快照存入 `data/k3.2-flash/`，趋势图为 `charts/k3.2-flash_7d.png`。仅 Pro 使用上述 API 价格，Flash 只折算满额 Token。
+每天串行测量主模型和 Flash，合并为一张飞书卡片，只有两个模型都有同日数据时才发送。Flash 额外消耗订阅额度，实耗取决于模型。Flash 的历史和快照存入 `data/k3.2-flash/`，趋势图为 `charts/k3.2-flash_7d.png`。仅 Pro 使用上述 API 价格，Flash 只折算满额 Token。
 
-手动运行时用 `model_scope` 选择 `both`、`primary` 或 `flash`。单独试测 Flash 时选 `flash` 并勾选 `dry_run_feishu`。如服务端模型 ID 有变化，可设置仓库变量 `KIMI_FLASH_MODEL`。本地运行可用 `MODEL_SCOPE=flash bash scripts/daily.sh measure`。
+手动运行时用 `model_scope` 选择 `both`、`primary` 或 `flash`。单独试测 Flash 时选 `flash` 并勾选 `skip_feishu`。如服务端模型 ID 有变化，可设置仓库变量 `KIMI_FLASH_MODEL`。本地运行可用 `MODEL_SCOPE=flash bash scripts/daily.sh measure`。

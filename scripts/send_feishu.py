@@ -22,17 +22,18 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import httpx
 
 from kimi_plan_calculator.report import (
     REPO_URL,
+    render_combined_card,
     render_feishu_card_payload,
     render_feishu_post_payload,
     should_show_chart,
 )
-from kimi_plan_calculator.storage import load_history
+from kimi_plan_calculator.storage import HistoryEntry, load_history
 
 FEISHU_ACCOUNTS = os.getenv("FEISHU_ACCOUNTS_HOST", "https://accounts.feishu.cn").rstrip("/")
 FEISHU_OPEN_API = os.getenv("FEISHU_OPEN_API_HOST", "https://open.feishu.cn").rstrip("/")
@@ -131,12 +132,16 @@ def _refresh_feishu_user_token(
 
 
 def _build_payload(
-    *,
-    msg_format: str,
-    history,
-    repo_url: str,
-    image_key: Optional[str],
+    *, msg_format: str, reports: list[tuple[list[HistoryEntry], Path]],
+    repo_url: str, upload: Callable[[Path], str],
 ) -> tuple[str, dict]:
+    rendered = [
+        (history, upload(chart) if should_show_chart(history) and chart.exists() else None)
+        for history, chart in reports
+    ]
+    if len(rendered) > 1:
+        return "interactive", render_combined_card(rendered, repo_url=repo_url)
+    history, image_key = rendered[0]
     if msg_format == "post":
         return "post", render_feishu_post_payload(history, repo_url=repo_url, image_key=image_key)
     return "interactive", render_feishu_card_payload(history, repo_url=repo_url, image_key=image_key)
@@ -146,17 +151,15 @@ def _send_via_open_api(
     *,
     mode: str,
     access_token: str,
-    history,
+    reports,
     target_id: str,
-    chart_file: Path,
     post_out: Path,
     repo_url: str,
     msg_format: str = "card",
 ) -> dict:
     auth_headers = {"Authorization": f"Bearer {access_token}"}
 
-    image_key: Optional[str] = None
-    if should_show_chart(history) and chart_file.exists():
+    def upload(chart_file: Path) -> str:
         with chart_file.open("rb") as fh:
             up = httpx.post(
                 f"{FEISHU_OPEN_API}/open-apis/im/v1/images",
@@ -173,8 +176,10 @@ def _send_via_open_api(
         image_key = _extract_image_key(up.text)
         print(f"Uploaded trend chart ({mode}): image_key={image_key}")
 
+        return image_key
+
     msg_type, payload_obj = _build_payload(
-        msg_format=msg_format, history=history, repo_url=repo_url, image_key=image_key
+        msg_format=msg_format, reports=reports, repo_url=repo_url, upload=upload
     )
     post_out.parent.mkdir(parents=True, exist_ok=True)
     post_out.write_text(json.dumps(payload_obj, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -207,17 +212,15 @@ def _send_via_open_api(
 
 def _send_via_lark_cli(
     *,
-    history,
+    reports,
     target_id: str,
     identity: str,
-    chart_file: Path,
     post_out: Path,
     repo_url: str,
     msg_format: str = "card",
     dry_run: bool,
 ) -> None:
-    image_key: Optional[str] = None
-    if should_show_chart(history) and chart_file.exists():
+    def upload(chart_file: Path) -> str:
         rel_chart = os.path.relpath(chart_file.resolve(), Path.cwd().resolve()).replace("\\", "/")
         if dry_run:
             print(f"[dry-run] Would upload chart via lark-cli: {rel_chart}")
@@ -233,8 +236,10 @@ def _send_via_lark_cli(
             image_key = _extract_image_key(upload_out)
             print(f"Uploaded trend chart via lark-cli ({identity}): image_key={image_key}")
 
+        return image_key
+
     msg_type, payload_obj = _build_payload(
-        msg_format=msg_format, history=history, repo_url=repo_url, image_key=image_key
+        msg_format=msg_format, reports=reports, repo_url=repo_url, upload=upload
     )
     post_out.parent.mkdir(parents=True, exist_ok=True)
     post_out.write_text(json.dumps(payload_obj, ensure_ascii=False), encoding="utf-8")
@@ -260,6 +265,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Deliver daily report to Feishu DM (ou_xxx) or group (oc_xxx).")
     parser.add_argument("--data-dir", default="data")
     parser.add_argument("--chart-path", default="charts/latest_7d.png")
+    parser.add_argument("--include-flash", action="store_true")
     parser.add_argument("--post-out", default="out/card_feishu.json")
     parser.add_argument("--rotated-token-out", default=None)
     parser.add_argument("--chat-id", default=os.getenv("FEISHU_CHAT_ID", ""))
@@ -280,14 +286,19 @@ def main() -> int:
     user_refresh = _clean_secret(os.getenv("FEISHU_USER_REFRESH_TOKEN", ""))
     app_id = _clean_secret(os.getenv("FEISHU_APP_ID", ""))
     app_secret = _clean_secret(os.getenv("FEISHU_APP_SECRET", ""))
-    chart_file = Path(args.chart_path)
+    reports = [(history, Path(args.chart_path))]
+    if args.include_flash:
+        flash = load_history(Path(args.data_dir) / "k3.2-flash")
+        if not flash or flash[-1].date != history[-1].date:
+            raise RuntimeError("Both models need measurements for the same day")
+        reports.append((flash, Path(args.chart_path).with_name("k3.2-flash_7d.png")))
     post_out = Path(args.post_out)
     rotated_out = Path(args.rotated_token_out) if args.rotated_token_out else None
 
     if args.dry_run and app_id and app_secret:
-        image_key = "img_dry_run_placeholder" if (should_show_chart(history) and chart_file.exists()) else None
         msg_type, payload_obj = _build_payload(
-            msg_format=args.msg_format, history=history, repo_url=args.repo_url, image_key=image_key
+            msg_format=args.msg_format, reports=reports, repo_url=args.repo_url,
+            upload=lambda _: "img_dry_run_placeholder",
         )
         post_out.parent.mkdir(parents=True, exist_ok=True)
         post_out.write_text(json.dumps(payload_obj, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -308,9 +319,8 @@ def main() -> int:
                 res = _send_via_open_api(
                     mode="bot_api",
                     access_token=tat,
-                    history=history,
+                    reports=reports,
                     target_id=target_id,
-                    chart_file=chart_file,
                     post_out=post_out,
                     repo_url=args.repo_url,
                     msg_format=args.msg_format,
@@ -327,9 +337,8 @@ def main() -> int:
             res = _send_via_open_api(
                 mode="user_oauth",
                 access_token=uat,
-                history=history,
+                reports=reports,
                 target_id=target_id,
-                chart_file=chart_file,
                 post_out=post_out,
                 repo_url=args.repo_url,
                 msg_format=args.msg_format,
@@ -338,10 +347,9 @@ def main() -> int:
             return 0
 
     _send_via_lark_cli(
-        history=history,
+        reports=reports,
         target_id=target_id,
         identity="user" if args.identity == "auto" else args.identity,
-        chart_file=chart_file,
         post_out=post_out,
         repo_url=args.repo_url,
         msg_format=args.msg_format,
