@@ -40,7 +40,7 @@ MIN_DAYS_FOR_CHART = 5
 @dataclass(frozen=True)
 class QuotaValuation:
     tokens_5h_m: float
-    cny_5h: float
+    cny_5h: Optional[float]
     tokens_month_m: Optional[float]
     cny_month: Optional[float]
 
@@ -73,7 +73,7 @@ class ComparisonSummary:
     input_month_cap_change_pct: Optional[float]
     cache_month_cap_change_pct: Optional[float]
     output_month_cap_change_pct: Optional[float]
-    cny_5h_delta: float
+    cny_5h_delta: Optional[float]
     cny_month_delta: Optional[float]
     detail_text: str
 
@@ -104,7 +104,8 @@ def estimate_quota_valuation(entry: HistoryEntry) -> QuotaValuation:
         + MIX_OUTPUT_SHARE * entry.output_5h_pct
     )
     tokens_5h_m = (100.0 / q_5h_pct_per_m) if q_5h_pct_per_m > 0 else 0.0
-    cny_5h = tokens_5h_m * BLENDED_API_PRICE_CNY_PER_M
+    price = BLENDED_API_PRICE_CNY_PER_M if entry.model == "k3.1-pro" else None
+    cny_5h = tokens_5h_m * price if price is not None else None
 
     tokens_month_m: Optional[float] = None
     cny_month: Optional[float] = None
@@ -120,7 +121,7 @@ def estimate_quota_valuation(entry: HistoryEntry) -> QuotaValuation:
         )
         if q_month_pct_per_m > 0:
             tokens_month_m = 100.0 / q_month_pct_per_m
-            cny_month = tokens_month_m * BLENDED_API_PRICE_CNY_PER_M
+            cny_month = tokens_month_m * price if price is not None else None
 
     return QuotaValuation(
         tokens_5h_m=tokens_5h_m,
@@ -219,7 +220,11 @@ def compare_entries(today: HistoryEntry, yesterday: HistoryEntry) -> ComparisonS
 
     val_today = estimate_quota_valuation(today)
     val_prev = estimate_quota_valuation(yesterday)
-    cny_5h_delta = val_today.cny_5h - val_prev.cny_5h
+    cny_5h_delta = (
+        val_today.cny_5h - val_prev.cny_5h
+        if val_today.cny_5h is not None and val_prev.cny_5h is not None
+        else None
+    )
     cny_month_delta = (
         val_today.cny_month - val_prev.cny_month
         if val_today.cny_month is not None and val_prev.cny_month is not None
@@ -311,14 +316,16 @@ def render_report(
     lines.extend([
         "",
         f"5h额度对应 {_fmt_tokens_line(val.tokens_5h_m)}",
-        f"按API价为 {val.cny_5h:.2f}元{_fmt_cny_delta(cmp.cny_5h_delta if cmp else None)}",
     ])
-    if val.tokens_month_m is not None and val.cny_month is not None:
+    if val.cny_5h is not None:
+        lines.append(f"按API价为 {val.cny_5h:.2f}元{_fmt_cny_delta(cmp.cny_5h_delta if cmp else None)}")
+    if val.tokens_month_m is not None:
         lines.extend([
             "",
             f"月额度对应 {_fmt_tokens_line(val.tokens_month_m)}",
-            f"按API价为 {val.cny_month:.2f}元{_fmt_cny_delta(cmp.cny_month_delta if cmp else None)}",
         ])
+        if val.cny_month is not None:
+            lines.append(f"按API价为 {val.cny_month:.2f}元{_fmt_cny_delta(cmp.cny_month_delta if cmp else None)}")
     lines.append(MIX_CAPTION)
 
     lines.extend([
@@ -363,10 +370,12 @@ def render_feishu_post_payload(
         rows.append([{"tag": "text", "text": f"结论：较昨日额度 {cmp.verdict}"}])
 
     rows.append([{"tag": "text", "text": f"5h额度对应 {_fmt_tokens_line(val.tokens_5h_m)}"}])
-    rows.append([{"tag": "text", "text": f"按API价为 {val.cny_5h:.2f}元{_fmt_cny_delta(cmp.cny_5h_delta if cmp else None)}"}])
-    if val.tokens_month_m is not None and val.cny_month is not None:
+    if val.cny_5h is not None:
+        rows.append([{"tag": "text", "text": f"按API价为 {val.cny_5h:.2f}元{_fmt_cny_delta(cmp.cny_5h_delta if cmp else None)}"}])
+    if val.tokens_month_m is not None:
         rows.append([{"tag": "text", "text": f"月额度对应 {_fmt_tokens_line(val.tokens_month_m)}"}])
-        rows.append([{"tag": "text", "text": f"按API价为 {val.cny_month:.2f}元{_fmt_cny_delta(cmp.cny_month_delta if cmp else None)}"}])
+        if val.cny_month is not None:
+            rows.append([{"tag": "text", "text": f"按API价为 {val.cny_month:.2f}元{_fmt_cny_delta(cmp.cny_month_delta if cmp else None)}"}])
     rows.append([{"tag": "text", "text": MIX_CAPTION}])
 
     if should_show_chart(history) and image_key:
@@ -435,16 +444,16 @@ def render_feishu_card_payload(
         })
 
     # 2. Multi-line 5h & Monthly Token + API CNY valuation (parentheses NOT bold)
-    val_lines = [
-        f"5h额度对应 **{_fmt_tokens_line(val.tokens_5h_m)}**",
-        f"按API价为 **{val.cny_5h:.2f}元**{_fmt_cny_delta(cmp.cny_5h_delta if cmp else None)}",
-    ]
-    if val.tokens_month_m is not None and val.cny_month is not None:
+    val_lines = [f"5h额度对应 **{_fmt_tokens_line(val.tokens_5h_m)}**"]
+    if val.cny_5h is not None:
+        val_lines.append(f"按API价为 **{val.cny_5h:.2f}元**{_fmt_cny_delta(cmp.cny_5h_delta if cmp else None)}")
+    if val.tokens_month_m is not None:
         val_lines.extend([
             "",
             f"月额度对应 **{_fmt_tokens_line(val.tokens_month_m)}**",
-            f"按API价为 **{val.cny_month:.2f}元**{_fmt_cny_delta(cmp.cny_month_delta if cmp else None)}",
         ])
+        if val.cny_month is not None:
+            val_lines.append(f"按API价为 **{val.cny_month:.2f}元**{_fmt_cny_delta(cmp.cny_month_delta if cmp else None)}")
     val_lines.append(f"<font color='grey'>{MIX_CAPTION}</font>")
     elements.append({
         "tag": "markdown",

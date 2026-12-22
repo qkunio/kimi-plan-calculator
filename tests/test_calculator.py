@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tempfile
+from dataclasses import replace
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
@@ -212,6 +213,20 @@ def test_storage_and_chart_rendering(tmp_path: Path) -> None:
     assert daily_path.exists()
     assert len(history) == 1
     assert load_history(tmp_path / "data")[0].date == "2026-12-10"
+
+    flash = replace(run, model="k3.2-flash")
+    try:
+        save_measurement(tmp_path / "data", flash)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("mixed model history accepted")
+    _, flash_history, _ = save_measurement(tmp_path / "data/k3.2-flash", flash)
+    assert [item.model for item in load_history(tmp_path / "data")] == ["k3.1-pro"]
+    days = flash_history + [replace(flash_history[0], date="2099-12-31")]
+    for render in (render_report, render_feishu_post_payload, render_feishu_card_payload):
+        result = str(render(days))
+        assert "k3.2-flash" in result and "月额度对应" in result and "按API价" not in result
 
     # Verify 7-day chart renders cleanly to PNG
     hist6 = [

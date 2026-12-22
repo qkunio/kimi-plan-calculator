@@ -1,6 +1,6 @@
 # kimi-plan-calculator
 
-每天北京时间 **11:23**（错开整半点高峰，预计 11:26–11:35 送达）自动测量 Kimi Code 订阅套餐（当前跟踪：**Pro199新套餐 · `k3.1-pro`**）的**输入 / 缓存读取 / 输出**每 1M Token 消耗额度单价，折算满额 Token 与等效 API 价值，将原始测量数据与历史序列持久化到仓库，并通过飞书交互卡片（Card JSON 2.0）推送日报及 7 日趋势图。
+每天北京时间 **11:23**（错开整半点高峰，预计 11:26–11:35 送达）自动测量 Kimi Code 订阅套餐（当前跟踪：**Pro199新套餐 · `k3.1-pro` 和 `k3.2-flash`**）的**输入 / 缓存读取 / 输出**每 1M Token 消耗额度单价，折算满额 Token 与等效 API 价值，将原始测量数据与历史序列持久化到仓库，并通过飞书交互卡片（Card JSON 2.0）推送日报及 7 日趋势图。
 
 欢迎查看代码、核对 `data/daily/*.json` 原始快照并提交 Issue / PR 指出算法漏洞！
 
@@ -23,7 +23,7 @@ Kimi 后端不会直接公布套餐总配额绝对值，但向客户端暴露两
 | Block 3 (`output_block`) | 孤立求解 `output` | 极短 Prompt + `max_tokens=3000` | ~100 input, 0 cache, ~3k output | ~0.70% |
 | Block 4 (`mixed_check`) | 独立交叉验证 & 并发污染检测 | ~18k 新输入 + `max_tokens=800` | ~18k input, 0 cache, ~800 output | ~0.68% |
 
-> 单日总计消耗约 **3.0%** 的单次 5h 额度、约 **0.24%** 的月度总额度。
+> Pro 单轮测量消耗约 **3.0%** 的单次 5h 额度、约 **0.24%** 的月度总额度。
 
 ### 2. 为什么不用朴素逐段差分 OLS？（算法审计关键改进）
 
@@ -104,3 +104,9 @@ pytest tests/
 # 从已有历史记录预览文案与图表（不消耗 Kimi 额度）
 kimi-plan-calculator render --data-dir data --chart-out charts/latest_7d.png --report-out out/report.md
 ```
+
+### K3.2 Flash 监控
+
+每天串行测量主模型和 Flash，各生成一张卡片。Flash 额外消耗订阅额度，实耗取决于模型。Flash 的历史和快照存入 `data/k3.2-flash/`，趋势图为 `charts/k3.2-flash_7d.png`。仅 Pro 使用上述 API 价格，Flash 只折算满额 Token。
+
+手动运行时用 `model_scope` 选择 `both`、`primary` 或 `flash`。单独试测 Flash 时选 `flash` 并勾选 `dry_run_feishu`。如服务端模型 ID 有变化，可设置仓库变量 `KIMI_FLASH_MODEL`。本地运行可用 `MODEL_SCOPE=flash bash scripts/daily.sh measure`。

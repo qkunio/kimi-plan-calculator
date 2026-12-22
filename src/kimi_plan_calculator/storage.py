@@ -167,6 +167,10 @@ def save_measurement(
     """Persist full daily JSON artifact and upsert history.json & history.csv."""
     entry = make_history_entry(run.result, model=run.model, plan_label=plan_label, now=now)
 
+    existing = load_history(data_dir)
+    if any(item.model != run.model for item in existing):
+        raise ValueError(f"Use a separate data directory for {run.model}: {data_dir} contains another model")
+
     daily_dir = data_dir / "daily"
     daily_dir.mkdir(parents=True, exist_ok=True)
     daily_path = daily_dir / f"{entry.date}.json"
@@ -184,7 +188,7 @@ def save_measurement(
     }
     daily_path.write_text(json.dumps(daily_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    history = [e for e in load_history(data_dir) if e.date != entry.date]
+    history = [e for e in existing if e.date != entry.date]
     history.append(entry)
     history.sort(key=lambda e: e.date)
 

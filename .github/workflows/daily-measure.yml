@@ -6,6 +6,11 @@ on:
     - cron: "23 3 * * *"
   workflow_dispatch:
     inputs:
+      model_scope:
+        description: "测算和推送范围"
+        type: choice
+        options: [both, primary, flash]
+        default: both
       skip_measure:
         description: "跳过重新测算（直接用仓库已有最新数据重发飞书）"
         type: boolean
@@ -29,7 +34,10 @@ concurrency:
 jobs:
   measure-and-notify:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
+    env:
+      MODEL_SCOPE: ${{ inputs.model_scope || 'both' }}
+      SKIP_MEASURE: ${{ inputs.skip_measure || false }}
 
     steps:
       - name: Checkout repository
@@ -70,14 +78,10 @@ jobs:
           KIMI_MODEL: ${{ vars.KIMI_MODEL || 'k3.1-pro' }}
           KIMI_PLAN_LABEL: ${{ vars.KIMI_PLAN_LABEL || 'Pro199新套餐' }}
           REPO_URL: https://github.com/${{ github.repository }}
-        run: |
-          mkdir -p out
-          kimi-plan-calculator measure \
-            --data-dir data \
-            --chart-out charts/latest_7d.png \
-            --report-out out/report.md \
-            --meta-out out/meta.json \
-            --rotated-token-out out/rotated_kimi_refresh_token.txt
+          KIMI_FLASH_MODEL: ${{ vars.KIMI_FLASH_MODEL || 'k3.2-flash' }}
+        id: measure
+        continue-on-error: true
+        run: bash scripts/daily.sh measure
 
       - name: Persist rotated KIMI_REFRESH_TOKEN to GitHub Secrets
         if: always()
@@ -99,17 +103,14 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/
-          if [ -f charts/latest_7d.png ]; then
-            git add charts/latest_7d.png
-          fi
+          git add data/ charts/
           if git diff --cached --quiet; then
             echo "No changes to commit."
           else
             TODAY_CST=$(TZ=Asia/Shanghai date +%Y-%m-%d)
             git commit -m "data: record Kimi Code unit prices for ${TODAY_CST}"
-            git pull --rebase origin main || true
-            git push origin HEAD:main
+            git pull --rebase origin "$GITHUB_REF_NAME"
+            git push origin "HEAD:$GITHUB_REF_NAME"
           fi
 
       - name: Push daily report to Feishu 话题群 (User Identity or lark-cli bot)
@@ -133,13 +134,7 @@ jobs:
           if [ "${{ inputs.dry_run_feishu }}" = "true" ]; then
             DRY_FLAG="--dry-run"
           fi
-          python scripts/send_feishu.py \
-            --data-dir data \
-            --chart-path charts/latest_7d.png \
-            --post-out out/post_feishu.json \
-            --rotated-token-out out/rotated_feishu_refresh_token.txt \
-            --identity "${FEISHU_IDENTITY:-auto}" \
-            $DRY_FLAG
+          bash scripts/daily.sh send $DRY_FLAG
 
       - name: Persist rotated FEISHU_USER_REFRESH_TOKEN to GitHub Secrets
         if: always()
@@ -155,3 +150,7 @@ jobs:
             fi
           fi
           rm -f out/rotated_feishu_refresh_token.txt
+
+      - name: Flag incomplete measurements
+        if: steps.measure.outcome == 'failure'
+        run: exit 1
