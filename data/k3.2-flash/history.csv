@@ -1,2 +1,2 @@
 date,measured_at_cst,plan_label,model,input_5h_pct,cache_5h_pct,output_5h_pct,input_month_pct,cache_month_pct,output_month_pct,input_month_code_pct,cache_month_code_pct,output_month_code_pct,month_to_5h_ratio,cache_to_input_ratio,output_to_input_ratio,max_abs_residual_bp,lp_feasible,is_clean
-2026-12-22,2026-12-22T17:05:25+08:00,Pro199新套餐,k3.2-flash,5.054,0.09614,21.1284,0.4011,0.00763,1.6769,0.4011,0.00763,1.6769,0.079365,0.019023,4.1805,0.3286,True,True
+2026-12-22,2026-12-22T18:33:14+08:00,Pro199新套餐,k3.2-flash,5.0609,0.10337,19.9059,0.3834,0.00783,1.508,0.3834,0.00783,1.508,0.075758,0.020425,3.9333,0.0256,True,True
