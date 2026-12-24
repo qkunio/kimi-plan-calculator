@@ -64,10 +64,15 @@ def _blended_api_price_for_model(model: str) -> Optional[float]:
     pricing = MODEL_API_PRICING.get(model) or MODEL_API_PRICING.get(model.removeprefix("kimi-"))
     return pricing.blended_cny_per_m if pricing is not None else None
 
-# Thresholds beyond 4-decimal quantization noise
-PRIMARY_SHRINK_THRESHOLD_PCT = 3.0
-MONTH_SHRINK_THRESHOLD_PCT = 6.0
-CACHE_SHRINK_THRESHOLD_PCT = 15.0
+# Reasonable fluctuation tolerance beyond 4-decimal quantization noise
+BLENDED_5H_THRESHOLD_PCT = 5.0
+BLENDED_MONTH_THRESHOLD_PCT = 10.0
+
+# Backwards-compatible aliases
+PRIMARY_SHRINK_THRESHOLD_PCT = BLENDED_5H_THRESHOLD_PCT
+MONTH_SHRINK_THRESHOLD_PCT = BLENDED_MONTH_THRESHOLD_PCT
+
+VERDICT_STABLE = "无明显变化（正常波动范围内）"
 
 # Minimum days required before attaching the 7-day trend chart ("前4日不展示")
 MIN_DAYS_FOR_CHART = 5
@@ -94,7 +99,7 @@ class FullQuotaCapacities:
 
 @dataclass(frozen=True)
 class ComparisonSummary:
-    verdict: str  # "缩水了" | "增加了" | "几乎没有缩水" | "几乎没有膨胀"
+    verdict: str  # "缩水了" | "增加了" | "无明显变化（正常波动范围内）"
     # Unit price changes (+ = cost rose / quota shrank)
     input_5h_change_pct: float
     cache_5h_change_pct: float
@@ -112,6 +117,8 @@ class ComparisonSummary:
     cny_5h_delta: Optional[float]
     cny_month_delta: Optional[float]
     detail_text: str
+    val_5h_change_pct: float = 0.0
+    val_month_change_pct: Optional[float] = None
 
 
 def _capacity_m(unit_pct_per_m: Optional[float]) -> Optional[float]:
@@ -233,6 +240,39 @@ def _fmt_cst_display(measured_at_cst: str) -> str:
     return f"{measured_at_cst} (UTC+8)"
 
 
+def _blended_5h_tokens_bounds(entry: HistoryEntry) -> Optional[tuple[float, float]]:
+    """Return feasible (min_tokens_m, max_tokens_m) for 5h blended quota from LP bounds."""
+    bounds = entry.lp_bounds_5h
+    if not bounds:
+        return None
+    b_in = bounds.get("input")
+    b_cache = bounds.get("cache_read")
+    b_out = bounds.get("output")
+    if not (b_in and b_cache and b_out):
+        return None
+    q_low = (
+        MIX_UNCACHED_INPUT_SHARE * b_in["low_pct"]
+        + MIX_CACHE_READ_SHARE * b_cache["low_pct"]
+        + MIX_OUTPUT_SHARE * b_out["low_pct"]
+    )
+    q_high = (
+        MIX_UNCACHED_INPUT_SHARE * b_in["high_pct"]
+        + MIX_CACHE_READ_SHARE * b_cache["high_pct"]
+        + MIX_OUTPUT_SHARE * b_out["high_pct"]
+    )
+    if q_low <= 0 or q_high <= 0:
+        return None
+    return (100.0 / q_high, 100.0 / q_low)
+
+
+def _blended_month_tokens_bounds(entry: HistoryEntry) -> Optional[tuple[float, float]]:
+    """Propagate 5h LP bounds through month_to_5h_ratio for conservative monthly bounds."""
+    b5 = _blended_5h_tokens_bounds(entry)
+    if b5 is None or entry.month_to_5h_ratio is None or entry.month_to_5h_ratio <= 0:
+        return None
+    return (b5[0] / entry.month_to_5h_ratio, b5[1] / entry.month_to_5h_ratio)
+
+
 def compare_entries(today: HistoryEntry, yesterday: HistoryEntry) -> ComparisonSummary:
     """Compare today's unit quota costs, full-quota token capacities, and API values against yesterday."""
     d_in_5h = _rel_change_pct(today.input_5h_pct, yesterday.input_5h_pct) or 0.0
@@ -256,6 +296,8 @@ def compare_entries(today: HistoryEntry, yesterday: HistoryEntry) -> ComparisonS
 
     val_today = estimate_quota_valuation(today)
     val_prev = estimate_quota_valuation(yesterday)
+    val_5h_change_pct = _rel_change_pct(val_today.tokens_5h_m, val_prev.tokens_5h_m) or 0.0
+    val_month_change_pct = _rel_change_pct(val_today.tokens_month_m, val_prev.tokens_month_m)
     cny_5h_delta = (
         val_today.cny_5h - val_prev.cny_5h
         if val_today.cny_5h is not None and val_prev.cny_5h is not None
@@ -267,31 +309,56 @@ def compare_entries(today: HistoryEntry, yesterday: HistoryEntry) -> ComparisonS
         else None
     )
 
-    primary_avg = (d_in_5h + d_out_5h) / 2.0
+    bounds_5h_today = _blended_5h_tokens_bounds(today)
+    bounds_5h_prev = _blended_5h_tokens_bounds(yesterday)
+    lp_5h_shrink = (
+        True
+        if (bounds_5h_today is None or bounds_5h_prev is None)
+        else (bounds_5h_today[1] < bounds_5h_prev[0])
+    )
+    lp_5h_expand = (
+        True
+        if (bounds_5h_today is None or bounds_5h_prev is None)
+        else (bounds_5h_today[0] > bounds_5h_prev[1])
+    )
 
-    significant_shrink = (
-        primary_avg > PRIMARY_SHRINK_THRESHOLD_PCT
-        or d_in_5h > PRIMARY_SHRINK_THRESHOLD_PCT
-        or d_out_5h > PRIMARY_SHRINK_THRESHOLD_PCT
-        or (d_in_mt is not None and d_in_mt > MONTH_SHRINK_THRESHOLD_PCT)
-        or d_cache_5h > CACHE_SHRINK_THRESHOLD_PCT
+    bounds_m_today = _blended_month_tokens_bounds(today)
+    bounds_m_prev = _blended_month_tokens_bounds(yesterday)
+    lp_m_shrink = (
+        True
+        if (bounds_m_today is None or bounds_m_prev is None)
+        else (bounds_m_today[1] < bounds_m_prev[0])
     )
-    significant_expand = (
-        primary_avg < -PRIMARY_SHRINK_THRESHOLD_PCT
-        or d_in_5h < -PRIMARY_SHRINK_THRESHOLD_PCT
-        or d_out_5h < -PRIMARY_SHRINK_THRESHOLD_PCT
-        or (d_in_mt is not None and d_in_mt < -MONTH_SHRINK_THRESHOLD_PCT)
-        or d_cache_5h < -CACHE_SHRINK_THRESHOLD_PCT
+    lp_m_expand = (
+        True
+        if (bounds_m_today is None or bounds_m_prev is None)
+        else (bounds_m_today[0] > bounds_m_prev[1])
     )
+
+    sig_5h_shrink = val_5h_change_pct < -BLENDED_5H_THRESHOLD_PCT and lp_5h_shrink
+    sig_5h_expand = val_5h_change_pct > BLENDED_5H_THRESHOLD_PCT and lp_5h_expand
+    sig_month_shrink = (
+        val_month_change_pct is not None
+        and val_month_change_pct < -BLENDED_MONTH_THRESHOLD_PCT
+        and lp_m_shrink
+    )
+    sig_month_expand = (
+        val_month_change_pct is not None
+        and val_month_change_pct > BLENDED_MONTH_THRESHOLD_PCT
+        and lp_m_expand
+    )
+
+    significant_shrink = sig_5h_shrink or sig_month_shrink
+    significant_expand = sig_5h_expand or sig_month_expand
 
     if significant_shrink and not significant_expand:
         verdict = "缩水了"
     elif significant_expand and not significant_shrink:
         verdict = "增加了"
     elif significant_shrink and significant_expand:
-        verdict = "缩水了" if primary_avg >= 0 else "增加了"
+        verdict = "缩水了" if val_5h_change_pct < 0 else "增加了"
     else:
-        verdict = "几乎没有缩水" if primary_avg >= 0 else "几乎没有膨胀"
+        verdict = VERDICT_STABLE
 
     parts = [
         _fmt_delta_phrase("5h输入单价", d_in_5h),
@@ -318,6 +385,8 @@ def compare_entries(today: HistoryEntry, yesterday: HistoryEntry) -> ComparisonS
         cny_5h_delta=cny_5h_delta,
         cny_month_delta=cny_month_delta,
         detail_text="，".join(parts),
+        val_5h_change_pct=val_5h_change_pct,
+        val_month_change_pct=val_month_change_pct,
     )
 
 

@@ -129,12 +129,31 @@ def test_report_day1_hides_conclusion_and_chart() -> None:
 
 def test_report_day2_verdicts_and_day5_chart() -> None:
     d1 = _entry("2026-12-10", 26.90, 0.130, 232.00)
-    # Almost unchanged (+0.4% cost -> 几乎没有缩水)
+    # Within ±5% blended tolerance -> 无明显变化（正常波动范围内）
     d2_flat_up = _entry("2026-12-11", 27.01, 0.131, 232.90)
-    assert compare_entries(d2_flat_up, d1).verdict == "几乎没有缩水"
-    # Almost unchanged (-0.4% cost -> 几乎没有膨胀)
+    assert compare_entries(d2_flat_up, d1).verdict == "无明显变化（正常波动范围内）"
     d2_flat_dn = _entry("2026-12-11", 26.80, 0.129, 231.00)
-    assert compare_entries(d2_flat_dn, d1).verdict == "几乎没有膨胀"
+    assert compare_entries(d2_flat_dn, d1).verdict == "无明显变化（正常波动范围内）"
+    # Single noisy metric (+6.87% output) while blended value rises slightly -> MUST NOT claim shrink
+    flash_d1 = replace(_entry("2026-12-22", 5.0609, 0.10337, 19.9059, ratio=0.075758), model="k3.2-flash")
+    flash_d2 = replace(_entry("2026-12-23", 4.9399, 0.09920, 21.2743, ratio=0.075758), model="k3.2-flash")
+    flash_cmp = compare_entries(flash_d2, flash_d1)
+    assert flash_cmp.cny_5h_delta is not None and flash_cmp.cny_5h_delta > 0
+    assert flash_cmp.verdict == "无明显变化（正常波动范围内）"
+    # Overlapping LP bounds suppress false shrink even when point estimate moves >5%
+    lp_prev = {
+        "input": {"low_pct": 4.8, "high_pct": 5.3},
+        "cache_read": {"low_pct": 0.09, "high_pct": 0.11},
+        "output": {"low_pct": 16.0, "high_pct": 24.0},
+    }
+    lp_curr = {
+        "input": {"low_pct": 5.0, "high_pct": 5.6},
+        "cache_read": {"low_pct": 0.095, "high_pct": 0.12},
+        "output": {"low_pct": 19.0, "high_pct": 27.0},
+    }
+    lp_d1 = replace(flash_d1, lp_bounds_5h=lp_prev)
+    lp_d2 = replace(flash_d1, date="2026-12-23", input_5h_pct=5.4, cache_5h_pct=0.11, output_5h_pct=22.0, lp_bounds_5h=lp_curr)
+    assert compare_entries(lp_d2, lp_d1).verdict == "无明显变化（正常波动范围内）"
     # Significant cost increase (+15% -> 缩水了)
     d2_shrink = _entry("2026-12-11", 31.00, 0.150, 267.00)
     assert compare_entries(d2_shrink, d1).verdict == "缩水了"
@@ -150,7 +169,7 @@ def test_report_day2_verdicts_and_day5_chart() -> None:
     ]
     assert should_show_chart(hist4) is False
     text4 = render_report(hist4, image_key="img_should_not_appear")
-    assert "**结论：较昨日额度 几乎没有缩水**" in text4
+    assert "**结论：较昨日额度 无明显变化（正常波动范围内）**" in text4
     assert "（输入2.5%，输出0.5%，缓存命中率97%）" in text4
     assert "¥13.00" not in text4 and "¥68.00" not in text4
     assert "img_should_not_appear" not in text4
