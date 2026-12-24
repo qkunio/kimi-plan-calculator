@@ -46,7 +46,9 @@ Kimi 后端不会直接公布套餐总配额绝对值，但向客户端暴露两
 
 - **典型 Coding 场景折算**（未缓存输入 `2.5%`、输出 `0.5%`、缓存命中 `97%`，三项合计 `100%`）：
   - 综合额度消耗率：$Q = 0.025\,p_{\text{in}} + 0.97\,p_{\text{cache}} + 0.005\,p_{\text{out}}$（%/1M Token），对应满额 Token 为 $T = 100 / Q\text{ MTok}$；
-  - 参考 `kimi-k3.1-pro` 官方 API 定价（输入 `¥13.00/MTok`、输出 `¥68.00/MTok`、缓存命中 `¥1.30/MTok`），混合单价为 `¥1.926/MTok`，折算等效 API 价值 $V = T \times 1.926$ 元。
+  - 参考官方 API 定价折算等效 API 价值：
+    - `kimi-k3.1-pro`（输入 `¥13.00/MTok`、输出 `¥68.00/MTok`、缓存命中 `¥1.30/MTok`），混合单价为 `¥1.926/MTok`，折算等效 API 价值 $V = T \times 1.926$ 元；
+    - `kimi-k3.2-flash`（输入 `¥2.00/MTok`、输出 `¥8.00/MTok`、缓存命中 `¥0.04/MTok`），混合单价为 `¥0.1288/MTok`，折算等效 API 价值 $V = T \times 0.1288$ 元。
 - **单场景满额 Token 表**：按 `若全为输入 / 若全为缓存 / 若全为输出` 分别给出 5h 与月满额 Token，并在第 2 日起于括号内以涨红跌绿标出较昨日变化百分比。
 - **缩水判定防抖**：单价（每 1M 消耗的额度百分比）升高 = 额度缩水，降低 = 额度增加。为避免 4 位小数舍入抖动误报，设定显著变化阈值：5h 主指标（输入 / 输出）超过 **±3.0%**、月单价超过 **±6.0%** 或缓存单价超过 **±15.0%** 才判定为「缩水了 / 增加了」；阈值内按方向输出「几乎没有缩水 / 几乎没有膨胀」。
 - **展示节奏**：第 1 天不展示结论与同比涨跌；前 4 天不展示 7 日趋势图，第 5 天起自动生成并嵌入 7 日趋势图。
@@ -107,6 +109,6 @@ kimi-plan-calculator render --data-dir data --chart-out charts/latest_7d.png --r
 
 ### K3.2 Flash 监控
 
-每天串行测量主模型和 Flash，合并为一张飞书卡片，只有两个模型都有同日数据时才发送。Flash 额外消耗订阅额度，实耗取决于模型。Flash 的历史和快照存入 `data/k3.2-flash/`，趋势图为 `charts/k3.2-flash_7d.png`。仅 Pro 使用上述 API 价格，Flash 只折算满额 Token。
+每天串行测量主模型和 Flash，合并为一张飞书卡片，只有两个模型都有同日数据时才发送。Flash 额外消耗订阅额度，实耗取决于模型。Flash 的历史和快照存入 `data/k3.2-flash/`，趋势图为 `charts/k3.2-flash_7d.png`，并按 `kimi-k3.2-flash` 官方 API 定价以与 Pro 相同的格式折算等效 API 价值。
 
 手动运行时用 `model_scope` 选择 `both`、`primary` 或 `flash`。单独试测 Flash 时选 `flash` 并勾选 `skip_feishu`。如服务端模型 ID 有变化，可设置仓库变量 `KIMI_FLASH_MODEL`。本地运行可用 `MODEL_SCOPE=flash bash scripts/daily.sh measure`。

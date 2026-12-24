@@ -224,10 +224,30 @@ def test_storage_and_chart_rendering(tmp_path: Path) -> None:
         raise AssertionError("mixed model history accepted")
     _, flash_history, _ = save_measurement(tmp_path / "data/k3.2-flash", flash)
     assert [item.model for item in load_history(tmp_path / "data")] == ["k3.1-pro"]
-    days = flash_history + [replace(flash_history[0], date="2099-12-31")]
+    flash_val = estimate_quota_valuation(flash_history[0])
+    assert flash_val.cny_5h is not None and flash_val.cny_month is not None
+    assert abs(flash_val.cny_5h - flash_val.tokens_5h_m * 0.1288) < 1e-6
+    assert abs(flash_val.cny_month - flash_val.tokens_month_m * 0.1288) < 1e-6
+
+    flash_day2 = replace(
+        flash_history[0],
+        date="2099-12-31",
+        input_5h_pct=flash_history[0].input_5h_pct * 0.95,
+        cache_5h_pct=flash_history[0].cache_5h_pct * 0.95,
+        output_5h_pct=flash_history[0].output_5h_pct * 0.95,
+        input_month_pct=flash_history[0].input_month_pct * 0.95,
+        cache_month_pct=flash_history[0].cache_month_pct * 0.95,
+        output_month_pct=flash_history[0].output_month_pct * 0.95,
+    )
+    days = flash_history + [flash_day2]
     for render in (render_report, render_feishu_post_payload, render_feishu_card_payload):
         result = str(render(days))
-        assert "k3.2-flash" in result and "月额度对应" in result and "按API价" not in result
+        assert "k3.2-flash" in result and "月额度对应" in result
+        assert result.count("按API价为") == 2 and "（上涨" in result
+
+    unknown_days = [replace(flash_history[0], model="unknown-model")]
+    assert estimate_quota_valuation(unknown_days[0]).cny_5h is None
+    assert "按API价" not in str(render_feishu_card_payload(unknown_days))
 
     combined = render_combined_card([(history, None), (flash_history, None)])
     assert "k3.1-pro / k3.2-flash" in combined["header"]["subtitle"]["content"]
@@ -236,7 +256,13 @@ def test_storage_and_chart_rendering(tmp_path: Path) -> None:
     assert len(tables) == 1 and len(tables[0]["rows"]) == 6
     assert str(elements).count("5h额度对应") == 2
     assert str(elements).count("月额度对应") == 2
-    assert str(elements).count("按API价为") == 2
+    assert str(elements).count("按API价为") == 4
+    val_blocks = [
+        item["content"] for item in elements
+        if item.get("tag") == "markdown" and "5h额度对应" in item.get("content", "")
+    ]
+    assert len(val_blocks) == 2
+    assert all(len(block.splitlines()) == 6 and block.count("\n按API价为 **") == 2 for block in val_blocks)
 
     # Verify 7-day chart renders cleanly to PNG
     hist6 = [

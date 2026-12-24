@@ -9,11 +9,6 @@ from .storage import HistoryEntry
 
 REPO_URL = "https://github.com/qkunio/kimi-plan-calculator"
 
-# Official kimi-k3.1-pro API pricing (CNY per 1M tokens) — used internally for valuation only
-API_PRICE_INPUT_CNY_PER_M = 13.00
-API_PRICE_OUTPUT_CNY_PER_M = 68.00
-API_PRICE_CACHE_READ_CNY_PER_M = 1.30
-
 # Typical long-context coding workload token mix (sums to 100%):
 # 2.5% uncached input + 0.5% output + 97.0% cache read
 MIX_UNCACHED_INPUT_SHARE = 0.025
@@ -21,12 +16,53 @@ MIX_OUTPUT_SHARE = 0.005
 MIX_CACHE_READ_SHARE = 0.970
 MIX_CAPTION = "（输入2.5%，输出0.5%，缓存命中率97%）"
 
-# Blended API price per 1M total tokens under the coding mix (1.926 CNY / MTok)
-BLENDED_API_PRICE_CNY_PER_M = (
-    MIX_UNCACHED_INPUT_SHARE * API_PRICE_INPUT_CNY_PER_M
-    + MIX_CACHE_READ_SHARE * API_PRICE_CACHE_READ_CNY_PER_M
-    + MIX_OUTPUT_SHARE * API_PRICE_OUTPUT_CNY_PER_M
-)
+
+@dataclass(frozen=True)
+class ModelApiPricing:
+    """Official API pricing (CNY per 1M tokens) — used internally for valuation only."""
+    input_cny_per_m: float
+    output_cny_per_m: float
+    cache_read_cny_per_m: float
+
+    @property
+    def blended_cny_per_m(self) -> float:
+        return (
+            MIX_UNCACHED_INPUT_SHARE * self.input_cny_per_m
+            + MIX_CACHE_READ_SHARE * self.cache_read_cny_per_m
+            + MIX_OUTPUT_SHARE * self.output_cny_per_m
+        )
+
+
+# Official API pricing (CNY per 1M tokens) by model — used internally for valuation only
+MODEL_API_PRICING: dict[str, ModelApiPricing] = {
+    "k3.1-pro": ModelApiPricing(
+        input_cny_per_m=13.00,
+        output_cny_per_m=68.00,
+        cache_read_cny_per_m=1.30,
+    ),
+    "k3.2-flash": ModelApiPricing(
+        input_cny_per_m=2.00,
+        output_cny_per_m=8.00,
+        cache_read_cny_per_m=0.04,
+    ),
+}
+
+# Backwards-compatible aliases for kimi-k3.1-pro official API pricing (1.926 CNY / MTok blended)
+API_PRICE_INPUT_CNY_PER_M = MODEL_API_PRICING["k3.1-pro"].input_cny_per_m
+API_PRICE_OUTPUT_CNY_PER_M = MODEL_API_PRICING["k3.1-pro"].output_cny_per_m
+API_PRICE_CACHE_READ_CNY_PER_M = MODEL_API_PRICING["k3.1-pro"].cache_read_cny_per_m
+BLENDED_API_PRICE_CNY_PER_M = MODEL_API_PRICING["k3.1-pro"].blended_cny_per_m
+
+# Official kimi-k3.2-flash API pricing aliases (0.1288 CNY / MTok blended)
+FLASH_API_PRICE_INPUT_CNY_PER_M = MODEL_API_PRICING["k3.2-flash"].input_cny_per_m
+FLASH_API_PRICE_OUTPUT_CNY_PER_M = MODEL_API_PRICING["k3.2-flash"].output_cny_per_m
+FLASH_API_PRICE_CACHE_READ_CNY_PER_M = MODEL_API_PRICING["k3.2-flash"].cache_read_cny_per_m
+FLASH_BLENDED_API_PRICE_CNY_PER_M = MODEL_API_PRICING["k3.2-flash"].blended_cny_per_m
+
+
+def _blended_api_price_for_model(model: str) -> Optional[float]:
+    pricing = MODEL_API_PRICING.get(model) or MODEL_API_PRICING.get(model.removeprefix("kimi-"))
+    return pricing.blended_cny_per_m if pricing is not None else None
 
 # Thresholds beyond 4-decimal quantization noise
 PRIMARY_SHRINK_THRESHOLD_PCT = 3.0
@@ -104,7 +140,7 @@ def estimate_quota_valuation(entry: HistoryEntry) -> QuotaValuation:
         + MIX_OUTPUT_SHARE * entry.output_5h_pct
     )
     tokens_5h_m = (100.0 / q_5h_pct_per_m) if q_5h_pct_per_m > 0 else 0.0
-    price = BLENDED_API_PRICE_CNY_PER_M if entry.model == "k3.1-pro" else None
+    price = _blended_api_price_for_model(entry.model)
     cny_5h = tokens_5h_m * price if price is not None else None
 
     tokens_month_m: Optional[float] = None
