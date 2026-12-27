@@ -203,5 +203,46 @@
         "rel_half_width_pct": 16.817
       }
     }
+  },
+  {
+    "date": "2026-12-27",
+    "measured_at_cst": "2026-12-27T18:34:29+08:00",
+    "plan_label": "Pro199新套餐",
+    "model": "k3.2-flash",
+    "input_5h_pct": 4.9247,
+    "cache_5h_pct": 0.10707,
+    "output_5h_pct": 20.1382,
+    "input_month_pct": 0.3621,
+    "cache_month_pct": 0.00787,
+    "output_month_pct": 1.4807,
+    "input_month_code_pct": 0.3621,
+    "cache_month_code_pct": 0.00787,
+    "output_month_code_pct": 1.4807,
+    "month_to_5h_ratio": 0.073529,
+    "cache_to_input_ratio": 0.021742,
+    "output_to_input_ratio": 4.0892,
+    "max_abs_residual_bp": 0.0819,
+    "lp_feasible": true,
+    "is_clean": true,
+    "lp_bounds_5h": {
+      "input": {
+        "low_pct": 4.77317,
+        "high_pct": 5.06291,
+        "mid_pct": 4.91804,
+        "rel_half_width_pct": 2.946
+      },
+      "cache_read": {
+        "low_pct": 0.09774,
+        "high_pct": 0.11717,
+        "mid_pct": 0.10746,
+        "rel_half_width_pct": 9.041
+      },
+      "output": {
+        "low_pct": 16.72336,
+        "high_pct": 23.14718,
+        "mid_pct": 19.93527,
+        "rel_half_width_pct": 16.112
+      }
+    }
   }
 ]
